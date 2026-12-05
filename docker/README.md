@@ -33,7 +33,8 @@ libraries. `Dockerfile.slam` uses upstream's library-dependency collector to
 install the apt packages needed by its compiled artifacts. ROS Debian packages
 can themselves include headers, but the runtime
 does not inherit workspace build/source trees. The NGC base itself retains its
-compiler/toolkit. See [FP16 preparation and GPU buffer ownership](../sfm_perception/README.md).
+compiler/toolkit. See [FP16 preparation and GPU buffer ownership](../sfm_perception/README.md)
+and [causal Depth Pro 2](../sfm_perception/DEPTH.md).
 
 FP16 conversion uses ONNX Runtime with shape inference enabled so sensitive
 operators such as LayerNormalization retain matching FP32 inputs and parameters.

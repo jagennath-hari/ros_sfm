@@ -1,0 +1,115 @@
+# Depth Pro 2 with TensorRT FP16
+
+The GPU Construction Hall demo uses Apple Depth Pro 2 Base (`depthpro2-b`), a
+four-frame causal history and the calibrated 800x600 rectified camera image.
+Its weights and upstream source are pinned; no upstream files are modified.
+The current qualified variant is Base. The field-of-view network is not loaded:
+`CameraInfo.P[0]` supplies horizontal focal length in pixels.
+
+```bash
+./run.sh
+./run.sh prepare-models --no-build
+# Compare against the earlier sparse/registered input-depth pipeline:
+./run.sh --depth-source input --no-build
+# Dense geometry without SAM/CLIP:
+./run.sh --baseline --depth-source depthpro2 --no-build
+# Override resolution, history, range and reliability:
+./run.sh --depth-config ./sfm_perception/config/depth.yaml --no-build
+```
+
+`auto` selects Depth Pro 2 for the default GPU dataset demo. Prepared RGB-D bags,
+CPU runs and geometry baselines keep their input depth unless explicitly
+requested. RGB-only sources can use `use_sparse_reference: false` in the depth
+configuration; calibrated CameraInfo and odometry are still required for mapping.
+For standalone launch, provide `depth_bundle:=<prepared bundle path>`; the dataset
+profile routes RGB, CameraInfo, optional reference depth and the internal GPU topic.
+
+## Temporal export
+
+Our adapter uses the upstream `demo/export/stream.py` causal step. Cache tensors
+are explicit input/output bindings rather than Python mutations hidden by export.
+There is no future-frame buffering. Empty history slots are masked; filled slots
+contain actual preceding processed frames. The export is checked against native
+`KVCache` inference through warm-up, full history and eviction. Projections and
+convolutions use FP16. Attention arithmetic, residuals, normalization, reductions
+and the inverse-depth head retain FP32; TF32 is disabled. Explicit FP32 attention
+avoids the accuracy loss observed with TensorRT fused half attention on this
+checkpoint. No INT8 or BF16 conversion is used.
+
+The immutable Apple checkpoint URL is downloaded anonymously, verified against a
+pinned SHA-256 and cached. ONNX conversion is fully type-checked and saved before
+TensorRT compilation. Engine verification feeds its own previous cache outputs
+into subsequent frames and compares inverse depth against native PyTorch on a
+natural image with exposure changes and an abrupt mirrored view after warm-up.
+Completed engines can start without the original checkpoint or ONNX files.
+Architecture settings (model/resolution/window) have separate identities from
+runtime range and weight settings. Existing SAM/CLIP engines are unaffected.
+
+## Units, provenance and fusion
+
+The network outputs focal-normalized inverse depth, not meters. A CUDA kernel
+converts it using the original image width and calibrated focal length:
+
+```
+depth_m = fx_px / (image_width * inverse_depth)
+```
+
+The preprocessing preserves the exported input resolution and only performs the
+upstream bottom/right replicated padding to a multiple of 32. There is no extra
+resize that silently changes focal length. Prepare another resolution for another
+camera. The source image must already be undistorted/rectified.
+
+When enabled, an aligned input depth image supplies measured samples. Valid
+measured depths are retained exactly. Predictions fill remaining pixels only
+inside the configured depth range. Zero/negative/non-finite predictions and
+out-of-range values are rejected. No global scale fitting against LiDAR is applied.
+This lets independent depth comparisons expose scale errors rather than hide them.
+
+The map cloud adds:
+
+| Field | Meaning |
+|---|---|
+| `depth_source` | Bitmask: 1 measured, 2 predicted, 3 mixed over time |
+| `depth_confidence` | Fusion reliability weight, averaged over observations |
+
+Measured samples have weight 1; predictions default to 0.25. This is a configurable
+policy weight, not calibrated model uncertainty. Geometry and semantic evidence
+use these weights, and still reduce to one contribution per voxel per frame.
+Do not treat completed surfaces as independently measured ground truth.
+
+## ROS and CUDA ownership
+
+`sfm_perception::DepthPro` runs in the same component container as SAM/CLIP and the
+mapper. The live DepthFrame TypeAdapter carries shared CUDA storage, the original
+RGB message and calibrated CameraInfo. Its serialized Image representation is a
+32FC1 diagnostic view. In a default profile it is available on `/sfm/depth/gpu`;
+select that topic in an optional RViz Image display to inspect dense depth.
+The existing FeatureRegions cloud display is unchanged.
+
+RGB is uploaded once by the depth stage. Segmentation waits on its CUDA event
+and reads the same device BGR allocation. Each network has an ordered CUDA stream
+and a bounded three-slot result pool. Temporal cache inputs and outputs use
+separate allocations and swap after enqueue. History resets on non-increasing
+timestamps, a configured time gap, camera-frame changes or changed calibration.
+
+The CPU/PCL mapper downloads final depth, reliability, provenance and region
+results at its existing CPU boundary. This is not a completely GPU-resident map.
+Optional external Image subscribers also trigger diagnostic serialization.
+At shutdown, depth inference stops and drains before segmentation and map export.
+
+`depth_model.yaml` is saved with the map and records weights, source revision,
+window, input dimensions, precision and numerical verification. Apple supplies
+weights under `LICENSE_MODEL` for research purposes; that license is preserved
+in the source tree and prepared bundle. See the upstream license for its terms.
+
+## Validation
+
+Native causal-adapter relative L2 errors were below 5e-7 over five stream steps.
+The Base mixed FP16 engine on an RTX A6000 passed five natural-image stream steps
+with inverse-depth relative L2 below 0.3% and 95th-percentile relative error below
+0.4%. A separate five-frame dataset-image check, including an abrupt scene change,
+stayed below 0.2% relative L2 and 2% at the 95th percentile. These compare numerical
+deployment outputs with the native model; they do not measure distance accuracy
+against ground truth. Real-scene accuracy and full-pipeline latency must also be
+checked on the target sequence. Held-out LiDAR samples should be excluded from
+measured-depth fusion when evaluating the prediction itself.

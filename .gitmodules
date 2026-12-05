@@ -7,3 +7,6 @@
 [submodule "external/efficientsam3"]
 	path = external/efficientsam3
 	url = https://github.com/SimonZeng7108/efficientsam3.git
+[submodule "external/depth_pro_2"]
+	path = external/depth_pro_2
+	url = https://github.com/apple-aiml-research/ml-depth-pro-2.git

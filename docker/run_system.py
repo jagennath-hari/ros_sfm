@@ -37,6 +37,8 @@ def main():
     parser.add_argument('--profile')
     parser.add_argument('--model')
     parser.add_argument('--semantics', choices=('baseline', 'sam3-clip'), default='baseline')
+    parser.add_argument('--depth-source',choices=('auto','input','depthpro2'),default='auto')
+    parser.add_argument('--depth-config',default='/opt/sfm-models/depth.yaml')
     parser.add_argument('--semantic-config', default='/opt/sfm-models/automatic.yaml')
     parser.add_argument('--dataset', choices=('rtk-slam-construction2',))
     parser.add_argument('--calibration')
@@ -55,6 +57,15 @@ def main():
             parser.error(f'--{name} does not exist: {path}')
     if Path(args.output).exists():
         parser.error('--output already exists; select a fresh run directory')
+    if args.depth_source=='auto':
+        args.depth_source='depthpro2' if args.device=='cuda' and args.dataset and args.semantics=='sam3-clip' else 'input'
+    depth_bundle=None
+    if args.depth_source=='depthpro2':
+        if args.device!='cuda':parser.error('Depth Pro 2 TensorRT requires CUDA')
+        with tempfile.TemporaryDirectory(prefix='sfm-depth-prepare-') as temporary:
+            result=Path(temporary)/'bundle-path'
+            subprocess.run(['sfm-prepare-depth','--config',args.depth_config,'--cache','/models/cache','--result',str(result)],check=True)
+            depth_bundle=result.read_text().strip()
     bundle = None
     if args.semantics == 'sam3-clip':
         if args.device != 'cuda' or args.model:
@@ -84,7 +95,7 @@ def main():
         root = Path(args.output)
         (root/'lidar_slam').mkdir(parents=True)
         profile_path = root/'profile.yaml'
-        profile_path.write_text(yaml.safe_dump(build_profile(args.calibration, root), sort_keys=False))
+        profile_path.write_text(yaml.safe_dump(build_profile(args.calibration, root,dense_depth=bool(depth_bundle)), sort_keys=False))
         bag_view, playback = playback_view(args.bag)
         args.bag = str(bag_view)
         semantic_output = root/'semantic_map'
@@ -101,6 +112,7 @@ def main():
     if bundle:
         overrides.update(use_gpu_semantics=True, semantic_bundle=bundle)
         profile['mapper']['use_gpu_semantics'] = True
+    if depth_bundle:overrides.update(use_gpu_depth=True,depth_bundle=depth_bundle)
     plan = component_plan(profile, args.params, overrides, use_sim_time=bool(args.bag))
     if args.device == 'cuda':
         import torch
@@ -110,6 +122,7 @@ def main():
         print(f'Using GPU: {torch.cuda.get_device_name(0)}', flush=True)
 
     container = player = observer = save_client = rviz = semantic_stop_client = None
+    depth_stop_client=None
     rviz_subscription = None
     rviz_frame = None
     rviz_tracked_frame = None
@@ -188,6 +201,10 @@ def main():
                     root/'lidar_slam'/'trajectory_optimized.tum']
         if any(not path.is_file() or path.stat().st_size == 0 for path in required):
             raise RuntimeError('A required map/trajectory export is missing; inspect the run logs')
+        if depth_bundle:
+            depth_report=json.loads((root/'semantic_map'/'run.json').read_text())
+            if not depth_report.get('gpu_depth_enabled') or not (root/'semantic_map'/'depth_model.yaml').is_file():
+                raise RuntimeError('Depth Pro 2 map/export contract missing')
         if bundle:
             semantic = root/'semantic_map'
             report = json.loads((semantic/'run.json').read_text())
@@ -249,6 +266,8 @@ def main():
             semantic_progress = observer.create_subscription(
                 Header, resolve_name(profile, profile['outputs']['progress']), mapping_progress, 10)
             semantic_stop_client = observer.create_client(Trigger, resolve_name(profile, 'semantics/stop'))
+        if depth_bundle:
+            depth_stop_client=observer.create_client(Trigger,resolve_name(profile,'depth/stop'))
         print(f'Components loaded in /{container_name}; intra-process communication enabled.', flush=True)
         save_name = resolve_name(profile, profile['outputs']['save_map'])
         save_client = observer.create_client(Trigger, save_name)
@@ -293,6 +312,11 @@ def main():
         if components_loaded and container is not None and container.poll() is None:
             try:
                 drain_inputs()
+                if depth_stop_client is not None:
+                    if not depth_stop_client.wait_for_service(timeout_sec=5):raise RuntimeError('Depth stop service unavailable')
+                    response=wait_response(depth_stop_client.call_async(Trigger.Request()),timeout=300,allow_interrupted=True)
+                    if not response.success:raise RuntimeError('Depth inference did not stop cleanly')
+                    drain_inputs()
                 if semantic_stop_client is not None:
                     if not semantic_stop_client.wait_for_service(timeout_sec=5):
                         raise RuntimeError('Semantic inference stop service unavailable')
@@ -369,6 +393,7 @@ def main():
             'semantic_history_rebuilt_after_loop_closure': False,
             'segmentation_model_supplied': bool(args.model or bundle),
             'semantics': args.semantics, 'semantic_bundle': bundle,
+            'depth_source': args.depth_source,'depth_bundle':depth_bundle,
             'visualization_requested': args.viz,
             'interrupted': interrupted and not playback_completed, 'completed': playback_completed,
         }, indent=2) + '\n')

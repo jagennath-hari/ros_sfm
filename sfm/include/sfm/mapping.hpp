@@ -27,7 +27,8 @@ inline float depthMeters(const cv::Mat &depth, int v, int u) {
 inline Cloud project(const cv::Mat &bgr, const cv::Mat &depth,
     const cv::Mat &labels, double fx, double fy, double cx, double cy,
     int stride, double min_depth, double max_depth, const Eigen::Isometry3d &pose,
-    const cv::Mat &regions = cv::Mat(), std::vector<uint16_t> *observed_regions = nullptr) {
+    const cv::Mat &regions = cv::Mat(), std::vector<uint16_t> *observed_regions = nullptr,
+    const cv::Mat &depth_weight=cv::Mat(),const cv::Mat &depth_source=cv::Mat()) {
   if (bgr.type() != CV_8UC3 || bgr.size() != depth.size() ||
       labels.type() != CV_8UC1 || labels.size() != bgr.size()) {
     throw std::invalid_argument("RGB, registered depth and labels must have matching dimensions");
@@ -36,11 +37,16 @@ inline Cloud project(const cv::Mat &bgr, const cv::Mat &depth,
       !std::isfinite(cx) || !std::isfinite(cy) || stride < 1) {
     throw std::invalid_argument("Invalid intrinsics or pixel_stride");
   }
+  if((!depth_weight.empty() && (depth_weight.type()!=CV_32FC1 || depth_weight.size()!=bgr.size())) ||
+     (!depth_source.empty() && (depth_source.type()!=CV_8UC1 || depth_source.size()!=bgr.size())))
+    throw std::invalid_argument("Depth reliability/provenance dimensions must match RGB");
   Cloud cloud;
   if (observed_regions && (regions.type() != CV_16UC1 || regions.size() != bgr.size()))
     throw std::invalid_argument("Region image must match RGB dimensions");
   for (int v = 0; v < bgr.rows; v += stride) {
     for (int u = 0; u < bgr.cols; u += stride) {
+      const float reliability=depth_weight.empty()?1.f:depth_weight.at<float>(v,u);
+      if(!std::isfinite(reliability) || reliability<=0)continue;
       const double z = depthMeters(depth, v, u);
       if (!std::isfinite(z) || z <= 0 || z < min_depth || z > max_depth) continue;
       const Eigen::Vector3d p = pose * Eigen::Vector3d((u - cx) * z / fx, (v - cy) * z / fy, z);
@@ -49,6 +55,7 @@ inline Cloud project(const cv::Mat &bgr, const cv::Mat &depth,
       const auto color = bgr.at<cv::Vec3b>(v, u);
       point.b = color[0]; point.g = color[1]; point.r = color[2];
       point.label = labels.at<uint8_t>(v, u);
+      point.depth_confidence=std::min(reliability,1.f);point.depth_source=depth_source.empty()?1:depth_source.at<uint8_t>(v,u);
       cloud.push_back(point);
       if (observed_regions) observed_regions->push_back(regions.at<uint16_t>(v, u));
     }
@@ -70,9 +77,9 @@ class VoxelMap {
       return h^(std::hash<int64_t>{}(k.z)+0x9e3779b9+(h<<6)+(h>>2));
     }
   };
-  struct Observation { Point point;uint32_t alternate{};float weight{},other_weight{},total{};uint64_t legacy_region{}; };
+  struct Observation { Point point;uint32_t alternate{};float weight{},other_weight{},total{},geometry_weight{};uint64_t legacy_region{}; };
   struct Feature {std::array<float,512> mean{};float weight{},norm{},query{};uint32_t observations{};};
-  struct Reduced {Point point{};double x{},y{},z{},r{},g{},b{};size_t count{};std::map<uint64_t,size_t> regions;};
+  struct Reduced {Point point{};double x{},y{},z{},r{},g{},b{},weight{};uint32_t source{};size_t count{};std::map<uint64_t,size_t> regions;};
 public:
   VoxelMap(double leaf,size_t capacity,size_t feature_capacity=100000,float cosine=.8f,float overlap=.25f)
       :leaf_(leaf),capacity_(capacity),feature_capacity_(feature_capacity),cosine_(cosine),overlap_(overlap) {
@@ -92,19 +99,23 @@ public:
     for(size_t i=0;i<cloud.size();++i) {
       const auto &p=cloud[i];if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))continue;
       Key key=keyFor(p);auto [it,added]=reduced.try_emplace(key);if(added)order.push_back(key);
-      auto &v=it->second;v.point=p;v.x+=p.x;v.y+=p.y;v.z+=p.z;v.r+=p.r;v.g+=p.g;v.b+=p.b;++v.count;
+      auto &v=it->second;float w=std::clamp(p.depth_confidence,0.f,1.f);
+      if(!std::isfinite(w) || w<=0)continue;
+      v.point=p;v.x+=p.x*w;v.y+=p.y*w;v.z+=p.z*w;v.r+=p.r*w;v.g+=p.g*w;v.b+=p.b*w;
+      v.weight+=w;v.source|=p.depth_source;++v.count;
       if(!regions.empty() && regions[i]) ++v.regions[regions[i]];
     }
     // One bounded vote per voxel per frame; image sampling density cannot
     // create extra temporal support. Association uses existing 3D overlap.
     std::vector<std::map<uint32_t,size_t>> overlaps(confidence.size());
     std::vector<size_t> supports(confidence.size());
+    std::vector<double> region_weights(confidence.size());
     for(const auto &key:order) {
-      auto &v=reduced.at(key);v.point.x=v.x/v.count;v.point.y=v.y/v.count;v.point.z=v.z/v.count;
-      v.point.r=v.r/v.count;v.point.g=v.g/v.count;v.point.b=v.b/v.count;
+      auto &v=reduced.at(key);if(!v.count)continue;v.point.x=v.x/v.weight;v.point.y=v.y/v.weight;v.point.z=v.z/v.weight;
+      v.point.r=v.r/v.weight;v.point.g=v.g/v.weight;v.point.b=v.b/v.weight;v.point.depth_confidence=v.weight/v.count;v.point.depth_source=v.source;
       uint64_t region=dominant(v);
       if(region && region<=confidence.size()) {
-        ++supports[region-1];auto found=lookup_.find(key);
+        ++supports[region-1];region_weights[region-1]+=v.point.depth_confidence;auto found=lookup_.find(key);
         if(found!=lookup_.end()) {
           const auto &state=points_[found->second];const auto &old=state.point;
           if(close(old,v.point)) {
@@ -132,7 +143,7 @@ public:
         features_.emplace_back();id=features_.size();
       }
       associations[r]=id;auto &feature=features_[id-1];
-      float w=std::min(confidence[r],1.f),previous=std::min(feature.weight,32.f-w);
+      float w=std::min(confidence[r],1.f)*region_weights[r]/supports[r],previous=std::min(feature.weight,32.f-w);
       for(int d=0;d<512;++d)feature.mean[d]=(feature.mean[d]*previous+(input[d]/norm)*w)/(previous+w);
       feature.weight=previous+w;feature.norm=0;
       for(float value:feature.mean)feature.norm+=value*value;feature.norm=std::sqrt(feature.norm);
@@ -140,21 +151,24 @@ public:
       updateQuery(feature);
     }
     for(const auto &key:order) {
-      const auto &v=reduced.at(key);auto found=lookup_.find(key);
+      const auto &v=reduced.at(key);if(!v.count)continue;auto found=lookup_.find(key);
       if(found==lookup_.end()) {
         if(points_.size()>=capacity_) {saturated_=true;continue;}
         size_t index=points_.size();lookup_.emplace(key,index);points_.push_back({});found=lookup_.find(key);
         points_.back().point=v.point;points_.back().point.observation_count=0;
       }
       auto &state=points_[found->second];auto &p=state.point;
-      float weight=std::min(p.observation_count,31u);
-      p.x=(p.x*weight+v.point.x)/(weight+1);p.y=(p.y*weight+v.point.y)/(weight+1);p.z=(p.z*weight+v.point.z)/(weight+1);
-      p.r=(p.r*weight+v.point.r)/(weight+1);p.g=(p.g*weight+v.point.g)/(weight+1);p.b=(p.b*weight+v.point.b)/(weight+1);
+      float incoming=v.point.depth_confidence;
+      float weight=std::min(state.geometry_weight,32.f-incoming);
+      p.x=(p.x*weight+v.point.x*incoming)/(weight+incoming);p.y=(p.y*weight+v.point.y*incoming)/(weight+incoming);p.z=(p.z*weight+v.point.z*incoming)/(weight+incoming);
+      p.r=(p.r*weight+v.point.r*incoming)/(weight+incoming);p.g=(p.g*weight+v.point.g*incoming)/(weight+incoming);p.b=(p.b*weight+v.point.b*incoming)/(weight+incoming);
+      p.depth_confidence=(p.depth_confidence*weight+incoming*incoming)/(weight+incoming);
+      p.depth_source|=v.point.depth_source;state.geometry_weight=weight+incoming;
       if(p.observation_count<std::numeric_limits<uint32_t>::max())++p.observation_count;
       p.label=v.point.label;state.legacy_region=dominant(v);
       uint64_t local=dominant(v);
       if(local && local<=associations.size() && associations[local-1]) {
-        uint32_t id=associations[local-1];float w=std::min(confidence[local-1],1.f);
+        uint32_t id=associations[local-1];float w=std::min(confidence[local-1],1.f)*v.point.depth_confidence;
         if(state.total+w>32) {float scale=(32-w)/state.total;state.weight*=scale;state.other_weight*=scale;state.total*=scale;}
         state.total+=w;
         if(!p.feature_id || p.feature_id==id) {p.feature_id=id;state.weight+=w;}

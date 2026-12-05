@@ -38,7 +38,7 @@ def _edge(name, parent, child, transform):
             'translation': transform[:3,3].tolist(), 'quaternion': _quaternion(transform[:3,:3])}
 
 
-def build_profile(calibration_path, output_root):
+def build_profile(calibration_path, output_root, dense_depth=False):
     calibration = yaml.safe_load(Path(calibration_path).read_text())
     camera = calibration['cam0']
     if camera['camera_model'] != 'pinhole' or camera['distortion_model'] != 'radtan':
@@ -76,7 +76,7 @@ def build_profile(calibration_path, output_root):
                    'camera_info': '/sfm/input/camera_info', 'odometry': '/sfm/input/odometry',
                    'alignment': '/sfm/input/alignment'},
         'static_transforms': [lidar_edge, camera_edge],
-        'mapper': {'pixel_stride': 1, 'leaf_size': 0.1, 'max_depth': 30.,
+        'mapper': {'pixel_stride': 4 if dense_depth else 1, 'leaf_size': 0.1, 'max_depth': 30.,
                    'max_voxels': 5000000, 'sync_slop': 0.005, 'sync_queue_size': 100},
         'playback_topics': ['/camera/image_raw/compressed', '/livox/points', '/livox/imu'],
         'finish_services': [{'name': '/map_save', 'type': 'std_srvs/srv/Empty', 'timeout': 120.}],

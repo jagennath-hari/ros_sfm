@@ -19,7 +19,7 @@ The images above are from the original ROS 1 demo. They are not ROS 2 validation
 Run everything through the repository's Bash launcher:
 
 ```bash
-# Both model checkpoints are public; no HF token/approval is needed:
+# Model checkpoints download publicly; no HF approval is needed:
 ./run.sh
 # Geometry/calibration baseline without downloading models:
 ./run.sh --baseline
@@ -64,16 +64,21 @@ processes, including the bag player and RViz2. Its bundled configuration request
 larger socket buffers and writer watermarks for image/point-cloud traffic.
 See [DDS settings and host buffer limits](docker/README.md#cyclone-dds-and-large-messages).
 Playback defaults to 1×; keeping up depends on the host. The camera is rectified
-to 800×600 and every second LiDAR scan produces sparse depth (about 5 Hz).
+to 800×600 and every second LiDAR scan supplies registered sparse reference depth
+(about 5 Hz). The GPU demo adds causal **Depth Pro 2 Base with TensorRT FP16**,
+retaining valid measurements and filling valid gaps with lower-weight predictions.
+Use `--depth-source input` to retain the earlier sparse-depth pipeline. See
+[depth preparation, units and provenance](sfm_perception/DEPTH.md).
 GPU runs use pretrained **SAM3-LiteText-S1-16 + OpenCLIP with TensorRT FP16**.
 Automatic point-grid masks require no semantic class list. The mapper fuses region
 embeddings across geometrically consistent observations, keeping compact feature
 references in one map cloud. The first run
 downloads pinned weights and prepares GPU-specific engines in `models/cache`;
-subsequent runs verify and reuse them. Both checkpoints download anonymously;
+subsequent runs verify and reuse them. All checkpoints download anonymously;
 no Hugging Face approval or token is required. `--baseline` or `--cpu` selects
 geometry with label zero; `--model` selects the existing TorchScript backend.
-See [model preparation, CUDA buffer transport and feature exports](sfm_perception/README.md).
+See [model preparation, CUDA buffer transport and feature exports](sfm_perception/README.md)
+and [Depth Pro 2](sfm_perception/DEPTH.md).
 To query the running feature map from another terminal:
 
 ```bash
@@ -267,10 +272,10 @@ The demo exports under `output/run-*/`:
 - `profile.yaml`: calibrated component configuration used for this run.
 - `pipeline.json`: upstream revision, playback rate, model presence and completion status.
 
-This live integration has not yet been built or run end to end. No real-data
-accuracy or guaranteed wall-clock real-time performance is claimed. Trained
-segmentation weights and learned depth estimation are separate follow-up work.
-RViz2 display forwarding has not yet been exercised in the rebuilt image.
+The composed GPU pipeline has been built and exercised on short real-image
+streams, including depth, semantics, temporal fusion and exports. Full-sequence
+depth accuracy and wall-clock performance still need evaluation on the target
+host. RViz2 desktop forwarding has not been exercised for this depth-enabled image.
 
 ## Native build
 

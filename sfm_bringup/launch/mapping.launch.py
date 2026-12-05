@@ -17,6 +17,8 @@ def generate_launch_description():
         overrides = {name: value(name) for name in ('device', 'model_path', 'output_dir') if value(name)}
         if value('semantic_bundle'):
             overrides.update(use_gpu_semantics=True, semantic_bundle=value('semantic_bundle'), device='cuda')
+        if value('depth_bundle'):
+            overrides.update(use_gpu_depth=True,depth_bundle=value('depth_bundle'),device='cuda')
         components = [ComposableNode(package=c['package'], plugin=c['plugin'], name=c['name'],
                                      namespace=c['namespace'], parameters=[c['parameters']],
                                      remappings=[tuple(pair) for pair in c['remappings']],
@@ -33,6 +35,7 @@ def generate_launch_description():
         DeclareLaunchArgument('device', default_value=''),
         DeclareLaunchArgument('model_path', default_value=''),
         DeclareLaunchArgument('semantic_bundle', default_value=''),
+        DeclareLaunchArgument('depth_bundle',default_value=''),
         DeclareLaunchArgument('output_dir', default_value=''),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('container_name', default_value='sfm_container'),

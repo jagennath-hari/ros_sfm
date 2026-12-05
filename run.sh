@@ -18,6 +18,8 @@ CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
   --model PATH      Mount TorchScript segmentation weights read-only
   --baseline        Run RGB geometry without SAM3-LiteText / OpenCLIP
   --semantic-config PATH  Automatic mask proposal settings YAML
+  --depth-source MODE  auto, input, or depthpro2 (auto: dense depth for the GPU demo)
+  --depth-config PATH  Depth Pro 2 dimensions/history/reliability YAML
   --model-cache PATH  Persistent FP16 model/engine cache (default: models/cache)
   --profile PATH    Dataset topic/TF/component profile YAML (read-only)
   --params PATH     Optional mapper ROS 2 parameter YAML (read-only)
@@ -42,9 +44,10 @@ Requires Docker with Buildx/Bake. GPU execution requires a working NVIDIA
 host driver and NVIDIA Container Toolkit. No host ROS installation is needed.
 All container processes use Cyclone DDS, with a bundled large-message profile.
 Compilation uses nproc compiler jobs by default; set BUILD_JOBS=N to override.
-GPU runs use SAM3-LiteText + OpenCLIP FP16 by default (unless --model or --baseline).
+GPU demos use SAM3-LiteText + OpenCLIP and causal Depth Pro 2 FP16 by default.
+--depth-source input preserves supplied sparse/RGB-D depth.
 First launch downloads pinned weights, exports FP16 ONNX and builds engines on
-your GPU; later runs reuse verified cached assets. Both checkpoints are public:
+your GPU; later runs reuse verified cached assets. The checkpoints are public:
 no Hugging Face approval, account, or token is required.
 Explicit --bag runs use your prepared RGB-D bag. The default demo generates
 registered RGB-D from camera + deskewed LiDAR while online SLAM is running.
@@ -61,6 +64,8 @@ build_jobs="${BUILD_JOBS:-auto}"
 dry_run=false
 bag_path= model_path= params_path= profile_path= output_path= dds_config_path=
 semantic_config_path=
+depth_config_path=
+depth_source=auto
 model_cache="$repo_dir/models/cache"
 baseline=false
 rate=1.0
@@ -89,6 +94,8 @@ while [[ $# -gt 0 ]]; do
     --bag) need_value "$@"; bag_path="$2"; shift 2 ;;
     --model) need_value "$@"; model_path="$2"; shift 2 ;;
     --baseline) baseline=true; shift ;;
+    --depth-source) need_value "$@"; depth_source="$2"; shift 2 ;;
+    --depth-config) need_value "$@"; depth_config_path="$2"; shift 2 ;;
     --semantic-config) need_value "$@"; semantic_config_path="$2"; shift 2 ;;
     --model-cache) need_value "$@"; model_cache="$2"; shift 2 ;;
     --profile) need_value "$@"; profile_path="$2"; shift 2 ;;
@@ -104,7 +111,16 @@ done
 semantics=baseline
 if [[ "$device" == cuda && "$baseline" == false && -z "$model_path" ]]; then semantics=sam3-clip; fi
 if [[ -n "$semantic_config_path" && "$semantics" != sam3-clip ]]; then fail '--semantic-config requires GPU SAM3-LiteText / OpenCLIP mode'; fi
-if [[ "$action" == prepare-models && "$semantics" != sam3-clip ]]; then fail 'prepare-models requires GPU mode, without --baseline or --model'; fi
+[[ "$depth_source" == auto || "$depth_source" == input || "$depth_source" == depthpro2 ]] || fail '--depth-source must be auto, input, or depthpro2'
+if [[ "$device" == cpu ]]; then
+  [[ "$depth_source" != depthpro2 ]] || fail 'Depth Pro 2 TensorRT requires GPU mode'
+  depth_source=input
+fi
+if [[ -n "$depth_config_path" ]]; then
+  [[ "$depth_source" != input ]] || fail '--depth-config requires Depth Pro 2 mode'
+  depth_source=depthpro2
+fi
+if [[ "$action" == prepare-models && ( "$device" != cuda || ( "$semantics" != sam3-clip && "$depth_source" == input ) ) ]]; then fail 'No GPU model backend selected for preparation'; fi
 if [[ "$build" == true && "$build_jobs" != auto && ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
   fail 'BUILD_JOBS must be auto or a positive integer'
 fi
@@ -145,9 +161,13 @@ fi
 data_dir="$(realpath -m -- "$data_dir")"
 model_cache="$(realpath -m -- "$model_cache")"
 # Docker --mount parses comma-separated fields. Preserve spaces with Bash arrays.
-for path in "$repo_dir" "$bag_path" "$model_path" "$params_path" "$profile_path" "$output_path" "$data_dir" "$display_auth" "$dds_config_path" "$model_cache" "$semantic_config_path"; do
+for path in "$repo_dir" "$bag_path" "$model_path" "$params_path" "$profile_path" "$output_path" "$data_dir" "$display_auth" "$dds_config_path" "$model_cache" "$semantic_config_path" "$depth_config_path"; do
   [[ "$path" != *,* ]] || fail 'mount paths containing commas are not supported'
 done
+if [[ -n "$depth_config_path" ]]; then
+  [[ -f "$depth_config_path" && -r "$depth_config_path" ]] || fail "depth config not readable: $depth_config_path"
+  depth_config_path="$(realpath -e -- "$depth_config_path")"
+fi
 if [[ -n "$semantic_config_path" ]]; then
   [[ -f "$semantic_config_path" && -r "$semantic_config_path" ]] || fail "semantic config not readable: $semantic_config_path"
   semantic_config_path="$(realpath -e -- "$semantic_config_path")"
@@ -197,10 +217,10 @@ if [[ -n "$dataset" ]]; then
 fi
 if [[ "$build" == true ]]; then
   if [[ "$dry_run" == true ]]; then
-    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3
+    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2
   else
     command -v git >/dev/null || fail 'git is required to initialize the LiDAR SLAM submodule'
-    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3
+    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2
     export LIDARSLAM_REVISION="$(git -C "$repo_dir/external/lidar_slam" rev-parse HEAD)"
   fi
   build_command=(docker buildx bake -f docker/docker-bake.hcl --load runtime)
@@ -250,12 +270,15 @@ if [[ "$action" == smoke ]]; then
   run_command+=(--network none "$image" ros2 run sfm smoke_test.py --millimetres --with-model --device "$device")
 else
   run_command+=(--network host --ipc host)
-  if [[ "$semantics" == sam3-clip ]]; then
+  if [[ "$semantics" == sam3-clip || ( "$device" == cuda && "$depth_source" != input ) ]]; then
     if [[ "$dry_run" == false ]]; then mkdir -p -- "$model_cache"; fi
     run_command+=(--mount "type=bind,source=$model_cache,target=/models/cache")
     if [[ -n "$semantic_config_path" ]]; then
       run_command+=(--mount "type=bind,source=$semantic_config_path,target=/config/semantic-automatic.yaml,readonly")
     fi
+  fi
+  if [[ -n "$depth_config_path" ]]; then
+    run_command+=(--mount "type=bind,source=$depth_config_path,target=/config/depth.yaml,readonly")
   fi
   if [[ -n "$dataset" ]]; then
     run_command+=(--mount "type=bind,source=$data_dir,target=/input/dataset,readonly")
@@ -273,8 +296,11 @@ else
     run_command+=(--mount "type=bind,source=$profile_path,target=/config/profile.yaml,readonly")
   fi
   if [[ "$action" == prepare-models ]]; then
-    run_command+=("$image" sfm-prepare-models --cache /models/cache)
-    if [[ -n "$semantic_config_path" ]]; then run_command+=(--config /config/semantic-automatic.yaml); fi
+    run_command+=("$image" sfm-prepare-assets --cache /models/cache)
+    if [[ "$semantics" != sam3-clip ]]; then run_command+=(--skip-semantics); fi
+    if [[ "$depth_source" == input ]]; then run_command+=(--skip-depth); fi
+    if [[ -n "$semantic_config_path" ]]; then run_command+=(--semantic-config /config/semantic-automatic.yaml); fi
+    if [[ -n "$depth_config_path" ]]; then run_command+=(--depth-config /config/depth.yaml); fi
   elif [[ "$action" == shell ]]; then
     if [[ -t 0 && -t 1 ]]; then run_command+=(-it); fi
     run_command+=("$image" bash --norc)
@@ -285,7 +311,8 @@ else
     if [[ "$dry_run" == false ]]; then mkdir -p -- "$output_parent"; fi
     run_command+=(--mount "type=bind,source=$output_parent,target=/output")
     run_command+=("$image" sfm-run --device "$device" --rate "$rate"
-      --output "/output/$(basename -- "$output_path")" --semantics "$semantics")
+      --output "/output/$(basename -- "$output_path")" --semantics "$semantics" --depth-source "$depth_source")
+    if [[ -n "$depth_config_path" ]]; then run_command+=(--depth-config /config/depth.yaml); fi
     if [[ -n "$semantic_config_path" ]]; then run_command+=(--semantic-config /config/semantic-automatic.yaml); fi
     if [[ "$open_rviz" == true ]]; then run_command+=(--viz); fi
     if [[ -n "$dataset" ]]; then

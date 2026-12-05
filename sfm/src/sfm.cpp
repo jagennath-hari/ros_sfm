@@ -20,6 +20,9 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     const auto model = declare_parameter<std::string>("model_path", "");
     const auto device = declare_parameter<std::string>("device", "cpu");
     gpu_semantics_ = declare_parameter<bool>("use_gpu_semantics", false);
+    gpu_depth_=declare_parameter<bool>("use_gpu_depth",false);
+    const auto depth_bundle=declare_parameter<std::string>("depth_bundle","");
+    if(gpu_depth_ && (device!="cuda" || depth_bundle.empty()))throw std::invalid_argument("GPU depth requires CUDA and depth_bundle");
     const auto bundle = declare_parameter<std::string>("semantic_bundle", "");
     const double leaf = declare_parameter<double>("leaf_size", 0.1);
     const int capacity = declare_parameter<int>("max_voxels", 1000000);
@@ -70,6 +73,8 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
       if (gpu_semantics_) std::filesystem::copy_file(
         std::filesystem::path(bundle)/"manifest.yaml", std::filesystem::path(output_dir_)/"semantic_model.yaml");
     }
+    if(gpu_depth_ && !output_dir_.empty())std::filesystem::copy_file(
+      std::filesystem::path(depth_bundle)/"manifest.yaml",std::filesystem::path(output_dir_)/"depth_model.yaml");
     const auto output_qos = rclcpp::QoS(1).reliable().transient_local();
     cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("sfm/cloud", output_qos);
     path_pub_ = create_publisher<nav_msgs::msg::Path>("sfm/trajectory", output_qos);
@@ -79,26 +84,51 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     progress_pub_ = create_publisher<std_msgs::msg::Header>("sfm/progress", rclcpp::QoS(10).reliable());
     info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(info, rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) { info_ = msg; });
-    depth_sub_.subscribe(this, depth, rmw_qos_profile_sensor_data);
+    if(!gpu_depth_)depth_sub_.subscribe(this, depth, rmw_qos_profile_sensor_data);
     odom_sub_.subscribe(this, odom, rmw_qos_profile_sensor_data);
     if (gpu_semantics_) {
 #ifdef SFM_WITH_TENSORRT
       if (!options.use_intra_process_comms()) throw std::runtime_error("GPU semantics needs intra-process composition");
-      sync_ = std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue), ready_images_, depth_sub_, odom_sub_);
       semantic_sub_ = create_subscription<sfm_perception::Frame>("semantics/gpu", rclcpp::QoS(2).reliable(),
         [this](std::shared_ptr<const sfm_perception::Frame> frame) {
           const auto stamp = rclcpp::Time(frame->rgb->header.stamp).nanoseconds();
           semantic_frames_[stamp] = frame;
           while (semantic_frames_.size() > 2) semantic_frames_.erase(semantic_frames_.begin());
+          if(gpu_depth_) {
+            if(!frame->depth)throw std::runtime_error("GPU semantic frame is missing depth");
+            depth_frames_[stamp]=frame->depth;
+            while(depth_frames_.size()>2)depth_frames_.erase(depth_frames_.begin());
+            auto header_only=std::make_shared<Image>();header_only->header=frame->rgb->header;
+            header_only->width=frame->rgb->width;header_only->height=frame->rgb->height;header_only->encoding="32FC1";
+            ready_depth_.add(header_only);
+          }
           ready_images_.add(frame->rgb);
         });
 #else
       throw std::runtime_error("Rebuild with SFM_WITH_TENSORRT=ON for SAM 3 / CLIP semantics");
 #endif
     } else {
-      rgb_sub_.subscribe(this, rgb, rmw_qos_profile_sensor_data);
-      sync_ = std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue), rgb_sub_, depth_sub_, odom_sub_);
+      if(!gpu_depth_)rgb_sub_.subscribe(this,rgb,rmw_qos_profile_sensor_data);
     }
+#ifdef SFM_WITH_TENSORRT
+    if(gpu_depth_ && !gpu_semantics_) {
+      if(!options.use_intra_process_comms())throw std::runtime_error("GPU depth needs intra-process composition");
+      depth_gpu_sub_=create_subscription<sfm_perception::DepthFrame>("depth/gpu",rclcpp::QoS(2).reliable(),
+        [this](std::shared_ptr<const sfm_perception::DepthFrame> frame) {
+          const auto stamp=rclcpp::Time(frame->rgb->header.stamp).nanoseconds();depth_frames_[stamp]=frame;
+          while(depth_frames_.size()>2)depth_frames_.erase(depth_frames_.begin());
+          auto header_only=std::make_shared<Image>();header_only->header=frame->rgb->header;
+          header_only->width=frame->rgb->width;header_only->height=frame->rgb->height;header_only->encoding="32FC1";
+          ready_depth_.add(header_only);ready_images_.add(frame->rgb);
+        });
+    }
+    if(gpu_depth_)sync_=std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue),ready_images_,ready_depth_,odom_sub_);
+    else if(gpu_semantics_)sync_=std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue),ready_images_,depth_sub_,odom_sub_);
+    else sync_=std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue),rgb_sub_,depth_sub_,odom_sub_);
+#else
+    if(gpu_depth_)throw std::runtime_error("Rebuild with SFM_WITH_TENSORRT for Depth Pro 2");
+    sync_=std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue),rgb_sub_,depth_sub_,odom_sub_);
+#endif
     sync_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(slop));
     sync_->registerCallback(std::bind(&SemanticSfm::process, this,
       std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
@@ -162,6 +192,7 @@ bool SemanticSfm::save() {
         << ",\n  \"intra_process_enabled\": " << (get_node_options().use_intra_process_comms() ? "true" : "false")
         << ",\n  \"segmentation_enabled\": " << ((segmenter_ || gpu_semantics_) ? "true" : "false")
         << ",\n  \"gpu_semantics_enabled\": " << (gpu_semantics_ ? "true" : "false")
+        << ",\n  \"gpu_depth_enabled\": " << (gpu_depth_?"true":"false")
         << ",\n  \"feature_rows\": " << feature_rows_
         << ",\n  \"embedding_dim\": " << (gpu_semantics_ ? 512 : 0) << "\n}\n";
       report.close();
@@ -218,7 +249,18 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       }
       const Eigen::Isometry3d pose = world_from_body * body_from_camera;
       auto color = cv_bridge::toCvShare(rgb, "bgr8");
-      auto depth_cv = cv_bridge::toCvShare(depth);
+      cv_bridge::CvImageConstPtr depth_cv;
+      cv::Mat depth_weight,depth_source;
+#ifdef SFM_WITH_TENSORRT
+      if(gpu_depth_) {
+        auto stamp=rclcpp::Time(rgb->header.stamp).nanoseconds();auto found=depth_frames_.find(stamp);
+        if(found==depth_frames_.end())throw std::runtime_error("GPU depth frame expired before pose synchronization");
+        auto dense=sfm_perception::downloadDepth(*found->second);depth_frames_.erase(found);
+        depth_cv=std::make_shared<cv_bridge::CvImage>(rgb->header,"32FC1",dense.depth);
+        depth_weight=std::move(dense.weight);depth_source=std::move(dense.source);
+      }else
+#endif
+      depth_cv=cv_bridge::toCvShare(depth);
       cv::Mat labels = segmenter_ ? segmenter_->predict(color->image) :
         cv::Mat::zeros(color->image.size(), CV_8UC1);
       cv::Mat regions;
@@ -239,7 +281,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       std::vector<uint16_t> observed_regions;
       auto local = sfm::project(color->image, depth_cv->image, labels,
         p[0], p[5], p[2], p[6], stride_, min_depth_, max_depth_, pose,
-        regions, gpu_semantics_ ? &observed_regions : nullptr);
+        regions, gpu_semantics_ ? &observed_regions : nullptr, depth_weight,depth_source);
       if (local.empty()) throw std::runtime_error("No valid depth samples in frame");
       if (gpu_semantics_) {
         std::vector<uint64_t> local_regions(observed_regions.begin(),observed_regions.end());

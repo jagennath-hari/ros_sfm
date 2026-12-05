@@ -9,6 +9,7 @@
 #include "sfm_perception/msg/semantic_frame.hpp"
 
 namespace sfm_perception {
+struct DepthFrame;
 void check(cudaError_t status, const char *operation);
 
 // A pool slot remains owned until every consumer releases its frame. The event
@@ -26,6 +27,7 @@ struct Storage {
 struct Frame {
   sensor_msgs::msg::Image::ConstSharedPtr rgb;
   std::shared_ptr<Storage> gpu;
+  std::shared_ptr<const DepthFrame> depth;
 };
 struct HostFrame {
   cv::Mat regions;
@@ -38,7 +40,7 @@ public:
   ~Pipeline();
   Pipeline(const Pipeline &) = delete;
   Pipeline &operator=(const Pipeline &) = delete;
-  std::unique_ptr<Frame> infer(sensor_msgs::msg::Image::ConstSharedPtr rgb);
+  std::unique_ptr<Frame> infer(sensor_msgs::msg::Image::ConstSharedPtr rgb, std::shared_ptr<const DepthFrame> depth = {});
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

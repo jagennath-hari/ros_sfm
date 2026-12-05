@@ -46,7 +46,7 @@ def load_profile(path):
     if not isinstance(namespace, str) or not re.fullmatch(r'/?(?:[A-Za-z_][\w]*/?)*', namespace):
         raise ValueError('Invalid ROS node namespace')
     result['namespace'] = '/' + namespace.strip('/') if namespace.strip('/') else ''
-    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS, 'alignment': 'depth/overlay'}), ('outputs', OUTPUTS)]:
+    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS, 'alignment': 'depth/overlay', 'depth_gpu': 'depth/gpu'}), ('outputs', OUTPUTS)]:
         routes = _mapping(result.get(key, {}), key)
         _keys(routes, defaults, key)
         result[key] = {**defaults, **routes}
@@ -88,7 +88,7 @@ def load_profile(path):
     adapters = result.setdefault('adapters', [])
     if not isinstance(adapters, list):
         raise ValueError('adapters must be a list')
-    node_names = {'structure_from_motion', 'sfm_frames', 'sam_clip'}
+    node_names = {'structure_from_motion', 'sfm_frames', 'sam_clip', 'depth_pro'}
     for adapter in adapters:
         _mapping(adapter, 'adapter')
         _keys(adapter, ('package', 'plugin', 'name', 'parameters', 'remappings'), 'adapter')
@@ -159,13 +159,23 @@ def component_plan(profile, params_file=None, overrides=None, use_sim_time=False
     for adapter in profile['adapters']:
         plan.append({**adapter, 'parameters': {**adapter['parameters'], **common}})
     mapper = mapper_parameters(profile, params_file, overrides)
+    if mapper.get('use_gpu_depth',False):
+        if not mapper.get('depth_bundle'):
+            raise ValueError('GPU depth requires a prepared depth_bundle')
+        plan.append(dict(package='sfm_perception',plugin='sfm_perception::DepthPro',name='depth_pro',
+                         parameters={'bundle_path':mapper['depth_bundle'],**common},
+                         remappings=[['rgb/image',profile['topics']['rgb']],
+                                     ['camera_info',profile['topics']['camera_info']],
+                                     ['depth/reference',profile['topics']['depth']],
+                                     ['depth/gpu',profile['topics']['depth_gpu']]]))
     if mapper.get('use_gpu_semantics', False):
         if not mapper.get('semantic_bundle'):
             raise ValueError('GPU semantics requires a prepared semantic_bundle')
         plan.append(dict(package='sfm_perception', plugin='sfm_perception::SamClip', name='sam_clip',
-                         parameters={'bundle_path': mapper['semantic_bundle'], **common},
-                         remappings=[['rgb/image', profile['topics']['rgb']]]))
+                         parameters={'bundle_path': mapper['semantic_bundle'], 'use_gpu_depth':mapper.get('use_gpu_depth',False), **common},
+                         remappings=[['rgb/image', profile['topics']['rgb']],['depth/gpu',profile['topics']['depth_gpu']]]))
     remappings = [[source, profile['topics'][key]] for key, source in INPUTS.items()]
+    remappings += [['depth/gpu',profile['topics']['depth_gpu']]]
     remappings += tf_remaps
     remappings += [[source, profile['outputs'][key]] for key, source in OUTPUTS.items()]
     plan.append(dict(package='sfm', plugin='sfm::SemanticSfm', name='structure_from_motion',

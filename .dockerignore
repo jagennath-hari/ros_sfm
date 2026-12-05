@@ -41,3 +41,15 @@ external/open_clip/.git
 external/efficientsam3/.git
 external/open_clip/**/__pycache__
 external/efficientsam3/**/__pycache__
+
+!scripts/query_map.py
+!scripts/prepare_depth.py
+!scripts/depth_export.py
+!scripts/prepare_assets.py
+!external/depth_pro_2/
+!external/depth_pro_2/**
+external/depth_pro_2/.git
+external/depth_pro_2/assets/*
+!external/depth_pro_2/assets/example.jpg
+external/depth_pro_2/demo/apple/
+external/depth_pro_2/**/__pycache__

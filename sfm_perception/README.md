@@ -19,6 +19,8 @@ approval or token is required, and upstream submodules remain unchanged.
 The launcher still downloads/verifies the dataset, builds Docker, prepares FP16
 assets/engines, launches the composed ROS pipeline and opens RViz when a desktop
 is available. `--baseline` retains RGB geometry; `--cpu` selects CPU geometry.
+The default GPU dataset demo also runs [Depth Pro 2](DEPTH.md) for dense metric
+depth. Use `--depth-source input` to retain the earlier input-depth path.
 
 The first automatic run exports the new interactive graphs from cached weights.
 Previously exported text-conditioned decoders are incompatible with this graph.
@@ -106,6 +108,8 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 | `semantic_confidence` | Weighted temporal agreement |
 | `query_score` | Cosine to the optional text-query embedding; 0 when unset |
 | `label` | Optional legacy classifier ID; 0 in automatic mode |
+| `depth_source` | Bitmask: 1 measured, 2 predicted, 3 mixed |
+| `depth_confidence` | Mean fusion reliability, independent of semantic agreement |
 
 The RViz Map display supports RGB8, the `FeatureRegions` color transformer for
 stable feature-ID colors, or Intensity with a selected scalar field. The mapper
@@ -139,6 +143,8 @@ name discovery or guaranteed detections.
 - `semantic_model.yaml`: checkpoint/source revisions, engine hashes, numerical
   checks, proposal settings and deployment precision.
 - `trajectory.tum` and `run.json`: trajectory, frame counts and map statistics.
+- `depth_model.yaml`: depth checkpoint, causal export, precision and verification
+  when the Depth Pro 2 stage is enabled.
 
 Keep the feature table and PCD together. Feature ID 1 addresses table row 0. These
 files contain fused feature groups; they replace the previous per-frame feature

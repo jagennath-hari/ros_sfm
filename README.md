@@ -64,7 +64,7 @@ on CPU with `--cpu`; that flag does not rebuild or replace the CUDA image.
 
 Docker with Buildx/Bake is required. GPU execution also needs a working NVIDIA
 host driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-The script passes `--gpus all` for GPU runs and checks CUDA initialization inside
+The script passes `--gpus all` and `NVIDIA_DRIVER_CAPABILITIES=all` for GPU runs and checks CUDA initialization inside
 the container. It does not install or modify host drivers. CUDA 13.4/PyTorch GPU
 compatibility must be checked on the machine that will run the demo.
 The selected CUDA minor version matches the stable

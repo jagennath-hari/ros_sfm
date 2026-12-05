@@ -185,8 +185,10 @@ is mounted read-only and removed when Docker exits. It does not change `xhost`
 access rules. Run from your logged-in desktop session without `sudo` so the
 display and authentication environment are available.
 
-GPU visualization adds `graphics,display` to `compute,utility`, following
+GPU runs expose all GPUs with `--gpus all` and enable all NVIDIA driver
+capabilities with `NVIDIA_DRIVER_CAPABILITIES=all`, following
 [NVIDIA's driver-capability configuration](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
+The runtime image also defaults to `NVIDIA_DRIVER_CAPABILITIES=all`.
 `--cpu` uses Mesa software rendering for RViz2 and does not request GPU devices.
 
 RViz2 starts after the first valid map, using that message's world frame. Its

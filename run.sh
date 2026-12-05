@@ -213,9 +213,7 @@ if [[ -n "$dds_config_path" ]]; then
   run_command+=(--mount "type=bind,source=$dds_config_path,target=/etc/ros/cyclonedds.xml,readonly")
 fi
 if [[ "$device" == cuda ]]; then
-  driver_capabilities=compute,utility
-  if [[ "$open_rviz" == true ]]; then driver_capabilities+=,graphics,display; fi
-  run_command+=(--gpus all --env "NVIDIA_DRIVER_CAPABILITIES=$driver_capabilities")
+  run_command+=(--gpus all --env NVIDIA_DRIVER_CAPABILITIES=all)
 fi
 if [[ "$open_rviz" == true ]]; then
   run_command+=(--env "DISPLAY=$DISPLAY" --env QT_QPA_PLATFORM=xcb --env QT_X11_NO_MITSHM=1

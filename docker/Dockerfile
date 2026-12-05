@@ -20,7 +20,7 @@ COPY --from=builder /ws/install /ws/install
 COPY docker/entrypoint.sh /usr/local/bin/sfm-entrypoint
 COPY docker/run_system.py /usr/local/bin/sfm-run
 RUN chmod +x /usr/local/bin/sfm-entrypoint /usr/local/bin/sfm-run
-ENV HOME=/tmp ROS_LOG_DIR=/tmp/ros-logs PYTHONUNBUFFERED=1
+ENV HOME=/tmp ROS_LOG_DIR=/tmp/ros-logs PYTHONUNBUFFERED=1 NVIDIA_DRIVER_CAPABILITIES=all
 USER 1000:1000
 STOPSIGNAL SIGINT
 ENTRYPOINT ["/usr/local/bin/sfm-entrypoint"]

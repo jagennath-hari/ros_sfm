@@ -163,7 +163,9 @@ success from the response; the default demo additionally checks exported files.
 
 The Docker launcher automatically opens RViz2 on a local X11/XWayland desktop.
 Its topics are resolved from the same profile as the components, and its fixed
-frame is read from the first mapped cloud. It also receives the configured TF
+frame is read from the first mapped cloud. Its camera follows the tracked frame
+from the input odometry's `child_frame_id`; the pose source must publish the
+world-to-body TF for this view. It also receives the configured TF
 remappings and simulation-time setting. The native component launch entry point
 does not start a viewer. Use `./run.sh --headless` to disable desktop visualization.
 

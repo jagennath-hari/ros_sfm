@@ -97,6 +97,7 @@ def main():
     container = player = observer = save_client = rviz = None
     rviz_subscription = None
     rviz_frame = None
+    rviz_tracked_frame = None
     failure = None
     mapper_loaded = False
     interrupted = False
@@ -142,12 +143,13 @@ def main():
 
     def open_rviz():
         nonlocal rviz, rviz_subscription
-        if not args.viz or rviz is not None or rviz_frame is None:
+        if not args.viz or rviz is not None or rviz_frame is None or rviz_tracked_frame is None:
             return
         from sfm_bringup.visualization import write_rviz_config
         # The mapper creates its fresh output directory during component load.
-        # The first map supplies the real world frame, including for custom rigs.
-        config = write_rviz_config(profile, semantic_output/'view.rviz', rviz_frame)
+        # Read the world and tracked body frames from the mapper's actual inputs/outputs.
+        config = write_rviz_config(profile, semantic_output/'view.rviz', rviz_frame,
+                                   rviz_tracked_frame)
         observer.destroy_subscription(rviz_subscription)
         rviz_subscription = None
         executable = Path(get_package_prefix('rviz2'), 'lib', 'rviz2', 'rviz2')
@@ -157,7 +159,7 @@ def main():
         for key in ('tf', 'tf_static'):
             command += ['-r', f"/{key}:={resolve_name(profile, profile['topics'][key])}"]
         rviz = subprocess.Popen(command, start_new_session=True)
-        print(f'Opening RViz2 in {rviz_frame}; configuration: {config}', flush=True)
+        print(f'Opening RViz2 in {rviz_frame}, following {rviz_tracked_frame}; configuration: {config}', flush=True)
 
     def check_rviz():
         if rviz is not None and rviz.poll() is not None and rviz.returncode != 0:
@@ -179,15 +181,22 @@ def main():
                           'rclcpp_components', 'component_container_mt')
         container = subprocess.Popen([str(executable), '--ros-args', '-r',
                                       f'__node:={container_name}'], start_new_session=True)
-        if live_dataset:
+        if live_dataset or args.viz:
             from nav_msgs.msg import Odometry
             from rclpy.qos import qos_profile_sensor_data
+            def projection_progress(message):
+                nonlocal rviz_tracked_frame
+                last_pose_activity[0] = time.monotonic()
+                if message.child_frame_id and rviz_tracked_frame is None:
+                    rviz_tracked_frame = message.child_frame_id
+            projection_observer = observer.create_subscription(
+                Odometry, resolve_name(profile, profile['topics']['odometry']),
+                projection_progress, qos_profile_sensor_data)
+        if live_dataset:
             def pose_progress(_message):
                 last_pose_activity[0] = time.monotonic()
             pose_observer = observer.create_subscription(Odometry, '/rko_lio/odometry',
                                                           pose_progress, qos_profile_sensor_data)
-            projection_observer = observer.create_subscription(Odometry, '/sfm/input/odometry',
-                                                                pose_progress, qos_profile_sensor_data)
         loader = observer.create_client(LoadNode, f'/{container_name}/_container/load_node')
         deadline = time.monotonic() + 120
         while not loader.wait_for_service(timeout_sec=0.1):
@@ -221,7 +230,7 @@ def main():
                 PointCloud2, resolve_name(profile, profile['outputs']['cloud']), first_map,
                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
-            print('RViz2 will open as soon as the first map arrives.', flush=True)
+            print('RViz2 will open when the first map and platform pose arrive.', flush=True)
         if args.bag and not interrupted:
             print('Mapper ready; starting bag playback.', flush=True)
             player_command = ['ros2', 'bag', 'play', args.bag, '--clock',

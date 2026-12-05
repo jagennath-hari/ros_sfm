@@ -10,7 +10,7 @@
   <exec_depend>sfm</exec_depend><exec_depend>sfm_frames</exec_depend>
   <exec_depend>rclcpp_components</exec_depend><exec_depend>composition_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>std_srvs</exec_depend>
-  <exec_depend>rviz2</exec_depend><exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>rviz2</exec_depend><exec_depend>sensor_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
   <exec_depend>launch_ros</exec_depend><exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

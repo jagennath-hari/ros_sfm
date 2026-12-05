@@ -1,4 +1,4 @@
-model: depthpro2-b
+model: depthpro2-s
 width: 800
 height: 600
 window: 4

@@ -24,10 +24,14 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 common = importlib.util.module_from_spec(spec)
 loader.exec_module(common)
 SOURCE_REVISION = 'aa389cbb0b74341664ed663a0966c859905cd6c0'
-CHECKPOINT_NAME = 'depthpro2-b-xb7m9egktw.pt'
-CHECKPOINT_URL = 'https://ml-site.cdn-apple.com/models/depth-pro-2/' + CHECKPOINT_NAME
-CHECKPOINT_SHA256 = '172a7bf6c3e2078a31b56f47148f861e25961f5bb0247b999fd7bad9f1036aae'
-DEFAULTS = {'model': 'depthpro2-b', 'width': 800, 'height': 600, 'window': 4,
+CHECKPOINT_ROOT = 'https://ml-site.cdn-apple.com/models/depth-pro-2/'
+CHECKPOINTS = {
+    'depthpro2-s': {'name': 'depthpro2-s-bgcc6f8bg3.pt', 'download_mb': 97,
+                   'sha256': '23ce46c7b39678e2e9d6983fbcfa2366e0f691ffedc300f6cb3efa082f2fc590'},
+    'depthpro2-b': {'name': 'depthpro2-b-xb7m9egktw.pt', 'download_mb': 386,
+                   'sha256': '172a7bf6c3e2078a31b56f47148f861e25961f5bb0247b999fd7bad9f1036aae'},
+}
+DEFAULTS = {'model': 'depthpro2-s', 'width': 800, 'height': 600, 'window': 4,
             'use_sparse_reference': True, 'predicted_weight': .25,
             'min_depth': .1, 'max_depth': 30., 'max_time_gap': 1.0}
 
@@ -39,8 +43,8 @@ def configuration(path):
     if not isinstance(supplied, dict) or set(supplied)-set(DEFAULTS):
         raise ValueError('Expected Depth Pro 2 architecture and runtime settings')
     config = {**DEFAULTS, **supplied}
-    if config['model'] != 'depthpro2-b':
-        raise ValueError('The currently qualified checkpoint is depthpro2-b')
+    if not isinstance(config['model'], str) or config['model'] not in CHECKPOINTS:
+        raise ValueError('Supported Depth Pro 2 checkpoints: depthpro2-s, depthpro2-b')
     for name, low, high in [('width', 64, 1920), ('height', 64, 1920), ('window', 1, 8)]:
         if type(config[name]) is not int or not low <= config[name] <= high:
             raise ValueError(f'{name} must be an integer in {low}..{high}')
@@ -57,7 +61,7 @@ def configuration(path):
 
 def identity(config):
     return {'schema_version': 1, 'source_revision': SOURCE_REVISION,
-            'checkpoint_sha256': CHECKPOINT_SHA256, 'precision': 'fp16',
+            'checkpoint_sha256': CHECKPOINTS[config['model']]['sha256'], 'precision': 'fp16',
             'architecture': {n: config[n] for n in ('model', 'width', 'height', 'window')},
             'preparer_sha256': common.digest(__file__),
             'exporter_sha256': common.digest(Path(__file__).with_name('depth_export.py')),
@@ -65,21 +69,26 @@ def identity(config):
             'packages': {n: importlib.metadata.version(n) for n in ('torch', 'timm', 'onnx', 'onnxruntime')}}
 
 
-def checkpoint(cache):
-    target = cache/'checkpoints'/CHECKPOINT_NAME
+def checkpoint(cache, model):
+    weights = CHECKPOINTS[model]
+    target = cache/'checkpoints'/weights['name']
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_file() and common.digest(target) == CHECKPOINT_SHA256:
-        print('Reusing verified public Depth Pro 2 checkpoint.', flush=True)
+    if target.is_file() and common.digest(target) == weights['sha256']:
+        print(f'Reusing verified public {model} checkpoint.', flush=True)
         return target
     partial = target.with_suffix('.pt.part')
+    if partial.is_file() and common.digest(partial) == weights['sha256']:
+        os.replace(partial, target)
+        print(f'Reusing verified completed {model} download.', flush=True)
+        return target
     offset = partial.stat().st_size if partial.exists() else 0
     headers = {'Range': f'bytes={offset}-'} if offset else {}
-    print('Downloading Apple Depth Pro 2 Base (386 MB); no HF token is needed.', flush=True)
-    with urllib.request.urlopen(urllib.request.Request(CHECKPOINT_URL, headers=headers), timeout=120) as response:
+    print(f"Downloading Apple {model} ({weights['download_mb']} MB); no HF token is needed.", flush=True)
+    with urllib.request.urlopen(urllib.request.Request(CHECKPOINT_ROOT+weights['name'], headers=headers), timeout=120) as response:
         resume = offset and response.status == 206 and response.headers.get('Content-Range', '').startswith(f'bytes {offset}-')
         with partial.open('ab' if resume else 'wb') as output:
             shutil.copyfileobj(response, output, length=8*1024*1024)
-    if common.digest(partial) != CHECKPOINT_SHA256:
+    if common.digest(partial) != weights['sha256']:
         partial.unlink()
         raise RuntimeError('Depth Pro 2 checkpoint SHA-256 mismatch; retry to download a fresh copy')
     os.replace(partial, target)
@@ -293,8 +302,10 @@ def main():
     if args.export_assets:
         from depth_export import export_depth, SOURCE
         destination=Path(args.export_assets)
-        metadata=export_depth(checkpoint(cache), destination, config)
-        metadata.update(source_revision=SOURCE_REVISION, checkpoint_sha256=CHECKPOINT_SHA256)
+        weights = CHECKPOINTS[config['model']]
+        metadata=export_depth(checkpoint(cache, config['model']), destination, config)
+        metadata.update(source_revision=SOURCE_REVISION, checkpoint_sha256=weights['sha256'],
+                        checkpoint_url=CHECKPOINT_ROOT+weights['name'])
         metadata['precision_policy'] = 'FP16 dense layers; FP32 attention, residuals, normalization and inverse-depth head; TF32 disabled'
         shutil.copyfile(SOURCE/'LICENSE_MODEL', destination/'LICENSE_MODEL')
         (destination/'metadata.yaml').write_text(yaml.safe_dump(metadata, sort_keys=False))

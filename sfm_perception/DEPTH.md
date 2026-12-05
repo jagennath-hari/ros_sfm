@@ -1,9 +1,12 @@
 # Depth Pro 2 with TensorRT FP16
 
-The GPU Construction Hall demo uses Apple Depth Pro 2 Base (`depthpro2-b`), a
+The GPU Construction Hall demo uses Apple Depth Pro 2 Small (`depthpro2-s`), a
 four-frame causal history and the calibrated 800x600 rectified camera image.
 Its weights and upstream source are pinned; no upstream files are modified.
-The current qualified variant is Base. The field-of-view network is not loaded:
+Small has 24M parameters and a 97 MB checkpoint; Base has 97M parameters and a
+386 MB checkpoint. Both variants are supported. Set `model: depthpro2-b` in a
+custom depth YAML to select Base with `--depth-config`; each model has its own
+cached weights, ONNX assets and engine. The field-of-view network is not loaded:
 `CameraInfo.P[0]` supplies horizontal focal length in pixels.
 
 ```bash
@@ -33,8 +36,9 @@ contain actual preceding processed frames. The export is checked against native
 `KVCache` inference through warm-up, full history and eviction. Projections and
 convolutions use FP16. Attention arithmetic, residuals, normalization, reductions
 and the inverse-depth head retain FP32; TF32 is disabled. Explicit FP32 attention
-avoids the accuracy loss observed with TensorRT fused half attention on this
-checkpoint. No INT8 or BF16 conversion is used.
+avoids the accuracy loss observed with TensorRT fused half attention on the Base
+checkpoint; both supported sizes use this precision policy. No INT8 or BF16
+conversion is used.
 
 The immutable Apple checkpoint URL is downloaded anonymously, verified against a
 pinned SHA-256 and cached. ONNX conversion is fully type-checked and saved before
@@ -105,6 +109,9 @@ in the source tree and prepared bundle. See the upstream license for its terms.
 ## Validation
 
 Native causal-adapter relative L2 errors were below 5e-7 over five stream steps.
+The default Small mixed FP16 engine on an RTX A6000 passed five natural-image
+stream steps, including warm-up and eviction, with inverse-depth relative L2
+below 0.25% and 95th-percentile relative error below 0.45%.
 The Base mixed FP16 engine on an RTX A6000 passed five natural-image stream steps
 with inverse-depth relative L2 below 0.3% and 95th-percentile relative error below
 0.4%. A separate five-frame dataset-image check, including an abrupt scene change,

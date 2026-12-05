@@ -65,7 +65,7 @@ larger socket buffers and writer watermarks for image/point-cloud traffic.
 See [DDS settings and host buffer limits](docker/README.md#cyclone-dds-and-large-messages).
 Playback defaults to 1×; keeping up depends on the host. The camera is rectified
 to 800×600 and every second LiDAR scan supplies registered sparse reference depth
-(about 5 Hz). The GPU demo adds causal **Depth Pro 2 Base with TensorRT FP16**,
+(about 5 Hz). The GPU demo adds causal **Depth Pro 2 Small with TensorRT FP16**,
 retaining valid measurements and filling valid gaps with lower-weight predictions.
 Use `--depth-source input` to retain the earlier sparse-depth pipeline. See
 [depth preparation, units and provenance](sfm_perception/DEPTH.md).

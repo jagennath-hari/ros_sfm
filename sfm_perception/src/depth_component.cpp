@@ -44,8 +44,8 @@ public:
       raw_.reset();rgb_.unsubscribe();sparse_.unsubscribe();sync_.reset();
       response->success=true;response->message="Depth inference stopped";
     });
-    RCLCPP_INFO(get_logger(),"Depth Pro 2 Base FP16 ready: causal history %d, native %dx%d, calibrated fx",
-      config["window"].as<int>(),config["width"].as<int>(),config["height"].as<int>());
+    RCLCPP_INFO(get_logger(),"%s FP16 ready: causal history %d, native %dx%d, calibrated fx",
+      config["model"].as<std::string>().c_str(),config["window"].as<int>(),config["width"].as<int>(),config["height"].as<int>());
   }
 private:
   std::unique_ptr<DepthPipeline>pipeline_;

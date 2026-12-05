@@ -68,36 +68,13 @@ Visualization Manager:
       Line Width: 0.035
       Buffer Length: 1
       Pose Style: None
-    - Class: rviz_default_plugins/Odometry
-      Name: Platform
-      Enabled: true
-      Value: true
-      Topic:
-        Value: /odometry
-        Depth: 1
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Durability Policy: Volatile
-      Keep: 1
-      Position Tolerance: 0
-      Angle Tolerance: 0
-      Covariance:
-        Value: false
-      Shape:
-        Value: Arrow
-        Color: 50; 210; 240
-        Alpha: 1
-        Shaft Length: 0.8
-        Shaft Radius: 0.08
-        Head Length: 0.35
-        Head Radius: 0.18
     - Class: rviz_default_plugins/TF
       Name: TF
-      Enabled: false
-      Value: false
-      Show Names: false
+      Enabled: true
+      Value: true
+      Show Names: true
       Show Axes: true
-      Show Arrows: true
+      Show Arrows: false
       Frame Timeout: 15
       Marker Scale: 0.5
       Frames:

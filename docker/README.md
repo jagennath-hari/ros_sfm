@@ -200,9 +200,9 @@ The installed layout is `sfm_bringup/rviz/mapping.rviz`; the supervisor writes a
 with the active profile's topics to the mapper output directory as `view.rviz`.
 TF remappings and simulation time also follow the profile and bag playback.
 The RGB cloud and path use reliable transient-local QoS; image displays use
-best-effort volatile QoS. The platform display shows only the latest odometry
-arrow. TF, sparse depth and semantic labels are disabled initially, and the Time
-panel is omitted. Saved **Follow platform** and **Map overview** views let you
+best-effort volatile QoS. TF shows frame axes and names with link arrows hidden.
+Sparse depth and semantic labels are disabled initially, and the Time panel is
+omitted. Saved **Follow platform** and **Map overview** views let you
 switch between tracking and a fixed world view.
 
 After playback, exports complete and RViz2 stays open for inspection. Closing

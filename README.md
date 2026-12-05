@@ -35,9 +35,9 @@ Allow additional disk space for Docker images, build cache and output maps.
 
 On a Linux X11/XWayland desktop, RViz2 opens automatically when the first map
 and platform pose arrive. The default view follows the platform with an upright
-camera, showing the RGB map, trajectory, a cyan platform arrow and rectified RGB.
-TF and sparse depth are optional displays, disabled initially to keep the view
-clear. The fixed frame comes from the map header, the follow frame comes from
+camera, showing the RGB map, trajectory, TF frame axes/names and rectified RGB.
+Sparse depth is an optional display, disabled initially to keep the view clear.
+The fixed frame comes from the map header, the follow frame comes from
 `Odometry.child_frame_id`, and topics come from the active dataset profile.
 In the Views panel, double-click **Map overview** for a fixed world view or
 **Follow platform** to resume tracking. The optional **Semantic labels** display colors

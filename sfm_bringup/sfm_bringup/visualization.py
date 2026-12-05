@@ -19,7 +19,6 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
         'RGB map': profile['outputs']['cloud'],
         'Semantic labels': profile['outputs']['cloud'],
         'Camera trajectory': profile['outputs']['trajectory'],
-        'Platform': profile['topics']['odometry'],
         'RGB image': profile['topics']['rgb'],
         'Sparse depth': profile['topics']['depth'],
     }

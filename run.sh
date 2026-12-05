@@ -5,29 +5,44 @@ usage() {
   cat <<'HELP'
 Usage: ./run.sh [run|build|smoke|shell] [options] [-- command ...]
 
-Build the cached CUDA -> Jazzy -> application stages and start the mapper.
+Download/cache Construction Hall 2, initialize pinned submodules, build the
+CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
+  --dataset NAME    Demo dataset (default: rtk-slam-construction2)
+  --data-dir PATH   Dataset cache (default: data/rtk-slam-construction2)
+  --external        Wait for external registered RGB-D/poses; skip dataset download
+  --viz             Require and open RViz2 (automatic on a local X11/XWayland desktop)
+  --headless        Disable automatic RViz2 startup
   --cpu             Run on CPU; keep the same CUDA-capable image
   --no-build        Reuse the local image (default: build before running)
   --bag PATH        Replay a prepared ROS 2 bag after the mapper is ready
   --model PATH      Mount TorchScript segmentation weights read-only
   --profile PATH    Dataset topic/TF/component profile YAML (read-only)
   --params PATH     Optional mapper ROS 2 parameter YAML (read-only)
+  --dds-config PATH Optional Cyclone DDS XML override (read-only)
   --output PATH     Fresh run directory (default: output/run-<timestamp>-<pid>)
-  --rate NUMBER     Bag playback rate (default: 0.5)
+  --rate NUMBER     Bag playback rate (default: 1.0)
   --dry-run         Print commands without Docker calls or directory creation
   -h, --help        Show help
 
 Examples:
+  ./run.sh                         # download, build, run live and open RViz2 on desktop
+  ./run.sh --headless              # run without a visualization window
+  ./run.sh --cpu                   # same pipeline without GPU inference
   ./run.sh build
   ./run.sh smoke --cpu
   ./run.sh --bag ./data/prepared_bag --model ./models/segmentation.pt
-  ./run.sh --cpu --params ./my_params.yaml
+  ./run.sh --external --cpu --params ./my_params.yaml
   ./run.sh shell --cpu --no-build
   ./run.sh --cpu --no-build -- ros2 launch sfm semantic_sfm.launch.py --show-args
 
 Requires Docker with Buildx/Bake. GPU execution requires a working NVIDIA
 host driver and NVIDIA Container Toolkit. No host ROS installation is needed.
-The bag must already contain the mapper's registered RGB-D inputs and poses.
+All container processes use Cyclone DDS, with a bundled large-message profile.
+Compilation uses nproc compiler jobs by default; set BUILD_JOBS=N to override.
+Explicit --bag runs use your prepared RGB-D bag. The default demo generates
+registered RGB-D from camera + deskewed LiDAR while online SLAM is running.
+RViz2 uses your local X11/XWayland display and stays open after playback to
+inspect the result. Close RViz2 or press Ctrl-C to export and stop the system.
 HELP
 }
 fail() { printf 'run.sh: %s\n' "$*" >&2; exit 2; }
@@ -35,9 +50,17 @@ need_value() { [[ $# -ge 2 && -n "$2" ]] || fail "$1 requires a value"; }
 action=run
 device=cuda
 build=true
+build_jobs="${BUILD_JOBS:-auto}"
 dry_run=false
-bag_path= model_path= params_path= profile_path= output_path=
-rate=0.5
+bag_path= model_path= params_path= profile_path= output_path= dds_config_path=
+rate=1.0
+dataset=
+data_dir="$repo_dir/data/rtk-slam-construction2"
+external=false
+visualization=auto
+open_rviz=false
+display_auth=
+display_auth_temp=
 image="${SFM_IMAGE:-ros-sfm:jazzy-cuda}"
 custom=()
 if [[ $# -gt 0 ]]; then
@@ -46,12 +69,18 @@ fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --cpu) device=cpu; shift ;;
+    --dataset) need_value "$@"; dataset="$2"; shift 2 ;;
+    --data-dir) need_value "$@"; data_dir="$2"; shift 2 ;;
+    --external) external=true; shift ;;
+    --viz) visualization=on; shift ;;
+    --headless) visualization=off; shift ;;
     --no-build) build=false; shift ;;
     --dry-run) dry_run=true; shift ;;
     --bag) need_value "$@"; bag_path="$2"; shift 2 ;;
     --model) need_value "$@"; model_path="$2"; shift 2 ;;
     --profile) need_value "$@"; profile_path="$2"; shift 2 ;;
     --params) need_value "$@"; params_path="$2"; shift 2 ;;
+    --dds-config) need_value "$@"; dds_config_path="$2"; shift 2 ;;
     --output) need_value "$@"; output_path="$2"; shift 2 ;;
     --rate) need_value "$@"; rate="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -59,13 +88,46 @@ while [[ $# -gt 0 ]]; do
     *) fail "unknown option: $1 (see --help)" ;;
   esac
 done
+if [[ "$build" == true && "$build_jobs" != auto && ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
+  fail 'BUILD_JOBS must be auto or a positive integer'
+fi
 [[ "$rate" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ && ! "$rate" =~ ^0*\.?0*$ ]] || fail '--rate must be positive'
 [[ "$action" == run || ${#custom[@]} -eq 0 ]] || fail 'custom commands require run mode'
 if [[ "$action" != run ]]; then
   [[ -z "$bag_path$model_path$params_path$profile_path$output_path" ]] || fail '--bag, --model, --params, --profile and --output require run mode'
 fi
+if [[ "$action" == build && -n "$dds_config_path" ]]; then
+  fail '--dds-config configures runtime; use run, smoke or shell mode'
+fi
+if [[ -n "$dataset" && "$dataset" != rtk-slam-construction2 ]]; then
+  fail 'Supported dataset: rtk-slam-construction2'
+fi
+if [[ "$external" == true && -n "$dataset" ]]; then fail '--external cannot be combined with --dataset'; fi
+if [[ "$action" == run && ${#custom[@]} -eq 0 && "$external" == false && -z "$bag_path$profile_path" ]]; then
+  dataset="${dataset:-rtk-slam-construction2}"
+fi
+if [[ -n "$dataset" && ( -n "$bag_path$profile_path" || "$action" != run || ${#custom[@]} -gt 0 ) ]]; then
+  fail '--dataset cannot be combined with an explicit bag/profile, custom command, or another mode'
+fi
+if [[ "$visualization" == on && ( "$action" != run || ${#custom[@]} -gt 0 ) ]]; then
+  fail '--viz requires a normal run, without a custom command'
+fi
+if [[ "$action" == run && ${#custom[@]} -eq 0 && "$visualization" != off ]]; then
+  if [[ "${DISPLAY:-}" =~ ^(:|unix:|unix/:)([0-9]+)(\.[0-9]+)?$ ]] &&
+     [[ -S "/tmp/.X11-unix/X${BASH_REMATCH[2]}" ]]; then
+    open_rviz=true
+    display_auth="${XAUTHORITY:-${HOME:-}/.Xauthority}"
+    if [[ ! -f "$display_auth" || ! -r "$display_auth" ]]; then display_auth=; fi
+    if [[ -n "$display_auth" ]]; then display_auth="$(realpath -e -- "$display_auth")"; fi
+  elif [[ "$visualization" == on ]]; then
+    fail '--viz needs a local X11/XWayland DISPLAY and its /tmp/.X11-unix socket. Use --headless on a server.'
+  else
+    printf 'No local X11/XWayland display found; running headless.\n'
+  fi
+fi
+data_dir="$(realpath -m -- "$data_dir")"
 # Docker --mount parses comma-separated fields. Preserve spaces with Bash arrays.
-for path in "$repo_dir" "$bag_path" "$model_path" "$params_path" "$profile_path" "$output_path"; do
+for path in "$repo_dir" "$bag_path" "$model_path" "$params_path" "$profile_path" "$output_path" "$data_dir" "$display_auth" "$dds_config_path"; do
   [[ "$path" != *,* ]] || fail 'mount paths containing commas are not supported'
 done
 if [[ -n "$bag_path" ]]; then
@@ -84,6 +146,10 @@ if [[ -n "$profile_path" ]]; then
   [[ -f "$profile_path" && -r "$profile_path" ]] || fail "profile not readable: $profile_path"
   profile_path="$(realpath -e -- "$profile_path")"
 fi
+if [[ -n "$dds_config_path" ]]; then
+  [[ -f "$dds_config_path" && -r "$dds_config_path" ]] || fail "DDS configuration not readable: $dds_config_path"
+  dds_config_path="$(realpath -e -- "$dds_config_path")"
+fi
 if [[ -z "$output_path" ]]; then
   output_path="$repo_dir/output/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 fi
@@ -95,27 +161,78 @@ show() { printf '%q ' "$@"; printf '\n'; }
 if [[ "$dry_run" == false ]]; then
   command -v docker >/dev/null || fail 'Docker is required'
   docker info >/dev/null
+  if [[ "$open_rviz" == true && -n "$display_auth" ]]; then
+    command -v xauth >/dev/null || fail 'xauth is required for desktop authentication; install xauth or use --headless'
+  fi
+fi
+if [[ -n "$dataset" ]]; then
+  if [[ "$dry_run" == true ]]; then
+    printf 'Download or verify Construction Hall 2 (10.7 GB) and calibration in %q\n' "$data_dir"
+  else
+    source "$repo_dir/scripts/download_dataset.sh"
+    download_rtk_slam "$data_dir"
+  fi
 fi
 if [[ "$build" == true ]]; then
+  if [[ "$dry_run" == true ]]; then
+    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam
+  else
+    command -v git >/dev/null || fail 'git is required to initialize the LiDAR SLAM submodule'
+    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam
+    export LIDARSLAM_REVISION="$(git -C "$repo_dir/external/lidar_slam" rev-parse HEAD)"
+  fi
   build_command=(docker buildx bake -f docker/docker-bake.hcl --load runtime)
   if [[ "$dry_run" == true ]]; then
     printf 'cd %q\n' "$repo_dir"
-    show env "SFM_IMAGE=$image" "${build_command[@]}"
+    show env "SFM_IMAGE=$image" "BUILD_JOBS=$build_jobs" "${build_command[@]}"
   else
     docker buildx version >/dev/null
-    (cd -- "$repo_dir" && SFM_IMAGE="$image" "${build_command[@]}")
+    (cd -- "$repo_dir" && SFM_IMAGE="$image" BUILD_JOBS="$build_jobs" "${build_command[@]}")
   fi
 fi
 [[ "$action" != build ]] || exit 0
-run_command=(docker run --pull=never --rm --init --stop-timeout 30
-  --user "$(id -u):$(id -g)" --env HOME=/tmp --env "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}")
+if [[ "$open_rviz" == true && -n "$display_auth" ]]; then
+  if [[ "$dry_run" == true ]]; then
+    printf 'Prepare a temporary Xauthority copy for the selected display (cookie values are never printed).\n'
+    display_auth=/tmp/ros-sfm-xauth-dry-run
+  else
+    display_auth_temp="$(mktemp /tmp/ros-sfm-xauth.XXXXXX)"
+    trap 'rm -f -- "$display_auth_temp"' EXIT
+    # Match inside Docker's hostname namespace without changing host X access.
+    # Copy only this display's cookie; the temporary file remains mode 0600.
+    xauth -f "$display_auth" nlist "$DISPLAY" | sed 's/^..../ffff/' |
+      xauth -f "$display_auth_temp" nmerge -
+    [[ -s "$display_auth_temp" ]] || fail 'No Xauthority entry found for DISPLAY; check your desktop session or use --headless'
+    display_auth="$display_auth_temp"
+  fi
+fi
+run_command=(docker run --pull=never --rm --init --stop-timeout 360
+  --user "$(id -u):$(id -g)" --env HOME=/tmp --env "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}"
+  --env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp --env CYCLONEDDS_URI=file:///etc/ros/cyclonedds.xml)
+if [[ -n "$dds_config_path" ]]; then
+  run_command+=(--mount "type=bind,source=$dds_config_path,target=/etc/ros/cyclonedds.xml,readonly")
+fi
 if [[ "$device" == cuda ]]; then
-  run_command+=(--gpus all --env NVIDIA_DRIVER_CAPABILITIES=compute,utility)
+  driver_capabilities=compute,utility
+  if [[ "$open_rviz" == true ]]; then driver_capabilities+=,graphics,display; fi
+  run_command+=(--gpus all --env "NVIDIA_DRIVER_CAPABILITIES=$driver_capabilities")
+fi
+if [[ "$open_rviz" == true ]]; then
+  run_command+=(--env "DISPLAY=$DISPLAY" --env QT_QPA_PLATFORM=xcb --env QT_X11_NO_MITSHM=1
+    --mount type=bind,source=/tmp/.X11-unix,target=/tmp/.X11-unix,readonly)
+  if [[ -n "$display_auth" ]]; then
+    run_command+=(--env XAUTHORITY=/tmp/ros-sfm.Xauthority
+      --mount "type=bind,source=$display_auth,target=/tmp/ros-sfm.Xauthority,readonly")
+  fi
+  if [[ "$device" == cpu ]]; then run_command+=(--env LIBGL_ALWAYS_SOFTWARE=1); fi
 fi
 if [[ "$action" == smoke ]]; then
   run_command+=(--network none "$image" ros2 run sfm smoke_test.py --millimetres --with-model --device "$device")
 else
   run_command+=(--network host --ipc host)
+  if [[ -n "$dataset" ]]; then
+    run_command+=(--mount "type=bind,source=$data_dir,target=/input/dataset,readonly")
+  fi
   if [[ -n "$bag_path" ]]; then
     run_command+=(--mount "type=bind,source=$bag_path,target=/input/bag,readonly")
   fi
@@ -139,6 +256,10 @@ else
     run_command+=(--mount "type=bind,source=$output_parent,target=/output")
     run_command+=("$image" sfm-run --device "$device" --rate "$rate"
       --output "/output/$(basename -- "$output_path")")
+    if [[ "$open_rviz" == true ]]; then run_command+=(--viz); fi
+    if [[ -n "$dataset" ]]; then
+      run_command+=(--dataset "$dataset" --bag /input/dataset/bag --calibration /input/dataset/calib.yaml)
+    fi
     if [[ -n "$bag_path" ]]; then run_command+=(--bag /input/bag); fi
     if [[ -n "$model_path" ]]; then run_command+=(--model /models/segmentation.pt); fi
     if [[ -n "$params_path" ]]; then run_command+=(--params /config/params.yaml); fi
@@ -146,4 +267,10 @@ else
     if [[ "$dry_run" == false ]]; then printf 'Saving this run to %s\n' "$output_path"; fi
   fi
 fi
-if [[ "$dry_run" == true ]]; then show "${run_command[@]}"; else exec "${run_command[@]}"; fi
+if [[ "$dry_run" == true ]]; then
+  show "${run_command[@]}"
+elif [[ -n "$display_auth_temp" ]]; then
+  "${run_command[@]}"
+else
+  exec "${run_command[@]}"
+fi

@@ -13,3 +13,17 @@ docker/test/
 !sfm_bringup/**
 sfm_frames/**/__pycache__
 sfm_bringup/**/__pycache__
+
+!sfm_adapters/
+!sfm_adapters/**
+!external/
+!external/lidar_slam/
+!external/lidar_slam/**
+external/lidar_slam/.git
+external/lidar_slam/**/.git
+external/lidar_slam/assets/
+external/lidar_slam/bench_report/
+external/lidar_slam/docs/assets/
+external/lidar_slam/lidarslam/images/
+external/lidar_slam/**/__pycache__
+sfm_adapters/**/__pycache__

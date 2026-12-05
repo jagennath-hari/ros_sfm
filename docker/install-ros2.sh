@@ -14,6 +14,8 @@ packages=(
   ros-jazzy-ros-base ros-jazzy-cv-bridge ros-jazzy-message-filters
   ros-jazzy-tf2-ros ros-jazzy-tf2-ros-py ros-jazzy-sensor-msgs-py
   ros-jazzy-rosbag2 libpcl-common1.14 libpcl-io1.14
+  ros-jazzy-rviz2 libgl1-mesa-dri libglx-mesa0
+  ros-jazzy-rmw-cyclonedds-cpp
 )
 if [[ "$mode" == devel ]]; then
   packages+=(python3-colcon-common-extensions ros-jazzy-ament-cmake-gtest

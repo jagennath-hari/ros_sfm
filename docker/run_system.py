@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 import uuid
+import json
+import yaml
 
 
 def stop(process):
@@ -24,7 +26,7 @@ def stop(process):
             return
         except subprocess.TimeoutExpired:
             continue
-    raise RuntimeError('component container did not stop')
+    raise RuntimeError(f'child process {process.pid} did not stop')
 
 
 def main():
@@ -33,13 +35,18 @@ def main():
     parser.add_argument('--params')
     parser.add_argument('--profile')
     parser.add_argument('--model')
+    parser.add_argument('--dataset', choices=('rtk-slam-construction2',))
+    parser.add_argument('--calibration')
+    parser.add_argument('--viz', action='store_true', help='Open RViz2 when the first map is available')
     parser.add_argument('--output', required=True)
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cuda')
-    parser.add_argument('--rate', type=float, default=0.5)
+    parser.add_argument('--rate', type=float, default=1.0)
     args = parser.parse_args()
     if not math.isfinite(args.rate) or args.rate <= 0:
         parser.error('--rate must be positive and finite')
-    for name in ('bag', 'params', 'profile', 'model'):
+    if args.viz and not os.environ.get('DISPLAY'):
+        parser.error('--viz requires an X11/XWayland DISPLAY; use run.sh from your desktop session')
+    for name in ('bag', 'params', 'profile', 'model', 'calibration'):
         path = getattr(args, name)
         if path and not Path(path).exists():
             parser.error(f'--{name} does not exist: {path}')
@@ -51,13 +58,32 @@ def main():
     from composition_interfaces.srv import LoadNode
     from rclpy.parameter import Parameter
     from rclpy.signals import SignalHandlerOptions
+    from rclpy.utilities import get_rmw_implementation_identifier
     from sfm_bringup.profile import component_plan, load_profile, resolve_name
     from std_srvs.srv import Trigger
 
-    profile_path = args.profile or str(Path(get_package_share_directory('sfm_bringup'),
+    playback = None
+    live_dataset = bool(args.dataset)
+    if live_dataset:
+        if args.profile or not args.calibration or not args.bag:
+            parser.error('--dataset needs --calibration and --bag, without --profile')
+        from sfm_bringup.rtk_slam import (
+            CALIBRATION_REVISION, DATASET_REVISION, build_profile, playback_view)
+        root = Path(args.output)
+        (root/'lidar_slam').mkdir(parents=True)
+        profile_path = root/'profile.yaml'
+        profile_path.write_text(yaml.safe_dump(build_profile(args.calibration, root), sort_keys=False))
+        bag_view, playback = playback_view(args.bag)
+        args.bag = str(bag_view)
+        semantic_output = root/'semantic_map'
+        print('Live pipeline: RKO-LIO + graph SLAM + RGB-D projection + semantic mapping', flush=True)
+        print('Semantic map uses live odometry; earlier fused points are not rebuilt after loop closure.', flush=True)
+    else:
+        semantic_output = Path(args.output)
+    profile_path = profile_path if live_dataset else args.profile or str(Path(get_package_share_directory('sfm_bringup'),
                                            'profiles', 'generic_rgbd.yaml'))
     profile = load_profile(profile_path)
-    overrides = {'device': args.device, 'output_dir': args.output}
+    overrides = {'device': args.device, 'output_dir': str(semantic_output)}
     if args.model:
         overrides['model_path'] = args.model
     plan = component_plan(profile, args.params, overrides, use_sim_time=bool(args.bag))
@@ -68,10 +94,15 @@ def main():
         torch.zeros(1, device='cuda')
         print(f'Using GPU: {torch.cuda.get_device_name(0)}', flush=True)
 
-    container = player = observer = save_client = None
+    container = player = observer = save_client = rviz = None
+    rviz_subscription = None
+    rviz_frame = None
     failure = None
     mapper_loaded = False
     interrupted = False
+    last_pose_activity = [time.monotonic()]
+    components_loaded = False
+    playback_completed = False
 
     def interrupt(_signum, _frame):
         nonlocal interrupted
@@ -80,6 +111,8 @@ def main():
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+    rmw_implementation = get_rmw_implementation_identifier()
+    print(f'ROS middleware: {rmw_implementation}', flush=True)
 
     def wait_response(future, timeout=120, allow_interrupted=False):
         deadline = time.monotonic() + timeout
@@ -93,6 +126,52 @@ def main():
             rclpy.spin_once(observer, timeout_sec=0.1)
         return future.result()
 
+    def drain_inputs():
+        # Online odometry runs on an upstream worker thread. Allow it and the
+        # projection adapter to settle after playback, including on Ctrl-C.
+        deadline = time.monotonic() + (120 if live_dataset else 2)
+        last_pose_activity[0] = time.monotonic()
+        while time.monotonic() < deadline:
+            if container.poll() is not None:
+                raise RuntimeError(f'component container stopped ({container.returncode})')
+            rclpy.spin_once(observer, timeout_sec=0.1)
+            if live_dataset and time.monotonic() - last_pose_activity[0] >= 3:
+                return
+        if live_dataset:
+            raise RuntimeError('Live inputs did not settle after playback; lower --rate')
+
+    def open_rviz():
+        nonlocal rviz, rviz_subscription
+        if not args.viz or rviz is not None or rviz_frame is None:
+            return
+        from sfm_bringup.visualization import write_rviz_config
+        # The mapper creates its fresh output directory during component load.
+        # The first map supplies the real world frame, including for custom rigs.
+        config = write_rviz_config(profile, semantic_output/'view.rviz', rviz_frame)
+        observer.destroy_subscription(rviz_subscription)
+        rviz_subscription = None
+        executable = Path(get_package_prefix('rviz2'), 'lib', 'rviz2', 'rviz2')
+        command = [str(executable), '-d', str(config), '--ros-args',
+                   '-r', f'__node:=sfm_viewer_{uuid.uuid4().hex[:8]}',
+                   '-p', f'use_sim_time:={str(bool(args.bag)).lower()}']
+        for key in ('tf', 'tf_static'):
+            command += ['-r', f"/{key}:={resolve_name(profile, profile['topics'][key])}"]
+        rviz = subprocess.Popen(command, start_new_session=True)
+        print(f'Opening RViz2 in {rviz_frame}; configuration: {config}', flush=True)
+
+    def check_rviz():
+        if rviz is not None and rviz.poll() is not None and rviz.returncode != 0:
+            raise RuntimeError(f'RViz2 exited ({rviz.returncode}); check display/OpenGL access or use --headless')
+
+    def verify_dataset_exports():
+        root = Path(args.output)
+        required = [root/'semantic_map'/'map.pcd', root/'semantic_map'/'run.json',
+                    root/'semantic_map'/'trajectory.tum', root/'lidar_slam'/'map.pcd',
+                    root/'lidar_slam'/'map_bundle.yaml', root/'lidar_slam'/'pose_graph.g2o',
+                    root/'lidar_slam'/'trajectory_optimized.tum']
+        if any(not path.is_file() or path.stat().st_size == 0 for path in required):
+            raise RuntimeError('A required map/trajectory export is missing; inspect the run logs')
+
     try:
         observer = rclpy.create_node(f'sfm_runner_{uuid.uuid4().hex[:8]}')
         container_name = f'sfm_container_{uuid.uuid4().hex[:8]}'
@@ -100,6 +179,15 @@ def main():
                           'rclcpp_components', 'component_container_mt')
         container = subprocess.Popen([str(executable), '--ros-args', '-r',
                                       f'__node:={container_name}'], start_new_session=True)
+        if live_dataset:
+            from nav_msgs.msg import Odometry
+            from rclpy.qos import qos_profile_sensor_data
+            def pose_progress(_message):
+                last_pose_activity[0] = time.monotonic()
+            pose_observer = observer.create_subscription(Odometry, '/rko_lio/odometry',
+                                                          pose_progress, qos_profile_sensor_data)
+            projection_observer = observer.create_subscription(Odometry, '/sfm/input/odometry',
+                                                                pose_progress, qos_profile_sensor_data)
         loader = observer.create_client(LoadNode, f'/{container_name}/_container/load_node')
         deadline = time.monotonic() + 120
         while not loader.wait_for_service(timeout_sec=0.1):
@@ -118,29 +206,54 @@ def main():
                 raise RuntimeError(f"Cannot load {component['plugin']}: {response.error_message}")
             if component['plugin'] == 'sfm::SemanticSfm':
                 mapper_loaded = True
+        components_loaded = True
         print(f'Components loaded in /{container_name}; intra-process communication enabled.', flush=True)
         save_name = resolve_name(profile, profile['outputs']['save_map'])
         save_client = observer.create_client(Trigger, save_name)
+        if args.viz:
+            from sensor_msgs.msg import PointCloud2
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            def first_map(message):
+                nonlocal rviz_frame
+                if message.header.frame_id:
+                    rviz_frame = message.header.frame_id
+            rviz_subscription = observer.create_subscription(
+                PointCloud2, resolve_name(profile, profile['outputs']['cloud']), first_map,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            print('RViz2 will open as soon as the first map arrives.', flush=True)
         if args.bag and not interrupted:
             print('Mapper ready; starting bag playback.', flush=True)
-            player = subprocess.Popen(['ros2', 'bag', 'play', args.bag, '--clock',
-                                       '--rate', str(args.rate), '--disable-keyboard-controls'],
-                                      start_new_session=True)
+            player_command = ['ros2', 'bag', 'play', args.bag, '--clock',
+                              '--rate', str(args.rate), '--disable-keyboard-controls']
+            if profile['playback_topics']:
+                player_command += ['--topics', *profile['playback_topics']]
+            player = subprocess.Popen(player_command, start_new_session=True)
         while not interrupted:
             if container.poll() is not None:
                 raise RuntimeError(f'component container stopped unexpectedly ({container.returncode})')
+            open_rviz()
+            check_rviz()
             if player is not None and player.poll() is not None:
                 if player.returncode != 0:
                     raise RuntimeError(f'bag playback failed ({player.returncode})')
-                end = time.monotonic() + 2
-                while time.monotonic() < end and not interrupted:
-                    rclpy.spin_once(observer, timeout_sec=0.1)
+                playback_completed = True
+                break
+            if rviz is not None and rviz.poll() is not None:
+                print('RViz2 closed; stopping playback and exporting maps.', flush=True)
+                interrupted = True
                 break
             rclpy.spin_once(observer, timeout_sec=0.1)
     except Exception as error:
         failure = error
     finally:
         stop(player)
+        if components_loaded and container is not None and container.poll() is None:
+            try:
+                drain_inputs()
+            except Exception as error:
+                if failure is None:
+                    failure = error
         if mapper_loaded and container is not None and container.poll() is None:
             try:
                 if save_client is None or not save_client.wait_for_service(timeout_sec=5):
@@ -152,7 +265,42 @@ def main():
             except Exception as error:
                 if failure is None:
                     failure = error
+        if container is not None and container.poll() is None:
+            from std_srvs.srv import Empty
+            for spec in profile['finish_services']:
+                try:
+                    service_type = Empty if spec['type'] == 'std_srvs/srv/Empty' else Trigger
+                    client = observer.create_client(service_type, resolve_name(profile, spec['name']))
+                    if not client.wait_for_service(timeout_sec=5):
+                        raise RuntimeError(f"Export service unavailable: {spec['name']}")
+                    response = wait_response(client.call_async(service_type.Request()),
+                                             timeout=spec['timeout'], allow_interrupted=True)
+                    if service_type is Trigger and not response.success:
+                        raise RuntimeError(f"Export service failed: {spec['name']}")
+                except Exception as error:
+                    if failure is None:
+                        failure = error
+        if failure is None and live_dataset:
+            try:
+                verify_dataset_exports()
+            except Exception as error:
+                failure = error
+        if failure is None and not interrupted and playback_completed:
+            try:
+                open_rviz()
+                if rviz is not None and rviz.poll() is None:
+                    print('Playback finished; maps exported. Close RViz2 or press Ctrl-C to exit.', flush=True)
+                    while not interrupted and rviz.poll() is None:
+                        if container.poll() is not None:
+                            raise RuntimeError(f'component container stopped ({container.returncode})')
+                        rclpy.spin_once(observer, timeout_sec=0.1)
+                check_rviz()
+            except Exception as error:
+                failure = error
+        stop(rviz)
         stop(container)
+        if playback is not None:
+            playback.cleanup()
         if observer is not None:
             observer.destroy_node()
         rclpy.shutdown()
@@ -160,6 +308,19 @@ def main():
         raise failure
     if container.returncode != 0:
         raise RuntimeError(f'component container failed ({container.returncode})')
+    if live_dataset:
+        root = Path(args.output)
+        revision = Path('/opt/lidar_slam/share/integration/revision').read_text().strip()
+        (root/'pipeline.json').write_text(json.dumps({
+            'dataset': args.dataset, 'lidar_slam_revision': revision, 'playback_rate': args.rate,
+            'rmw_implementation': rmw_implementation,
+            'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
+            'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',
+            'semantic_history_rebuilt_after_loop_closure': False,
+            'segmentation_model_supplied': bool(args.model),
+            'visualization_requested': args.viz,
+            'interrupted': interrupted and not playback_completed, 'completed': playback_completed,
+        }, indent=2) + '\n')
     print(f'Run saved to {args.output}', flush=True)
     return 0
 

@@ -1,17 +1,20 @@
 # syntax=docker/dockerfile:1.7
-FROM sfm_ros2_devel AS builder
+FROM sfm_slam_devel AS builder
 WORKDIR /ws
 COPY sfm /ws/src/sfm
 COPY sfm_frames /ws/src/sfm_frames
 COPY sfm_bringup /ws/src/sfm_bringup
+COPY sfm_adapters /ws/src/sfm_adapters
 ARG SFM_WITH_TORCH=ON
-RUN source /opt/ros/jazzy/setup.bash && \
-    colcon build --parallel-workers 1 --cmake-args \
-      -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=${SFM_WITH_TORCH} -DBUILD_TESTING=ON \
+ARG SFM_BUILD_TESTING=OFF
+ARG BUILD_JOBS=auto
+RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
+    sfm-build --cmake-args \
+      -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=${SFM_WITH_TORCH} -DBUILD_TESTING=${SFM_BUILD_TESTING} \
       --no-warn-unused-cli && \
-    colcon test --event-handlers console_direct+ && colcon test-result --verbose
+    if [ "$SFM_BUILD_TESTING" = ON ]; then colcon test --event-handlers console_direct+ && colcon test-result --verbose; fi
 
-FROM sfm_ros2_runtime AS runtime
+FROM sfm_slam_runtime AS runtime
 WORKDIR /ws
 COPY --from=builder /ws/install /ws/install
 COPY docker/entrypoint.sh /usr/local/bin/sfm-entrypoint

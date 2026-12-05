@@ -6,6 +6,7 @@
 | --- | --- |
 | `sfm` | `sfm::SemanticSfm` C++ mapper component and optional `sfm_node` standalone executable |
 | `sfm_frames` | `sfm_frames::StaticTree` component for explicitly supplied sensor extrinsics |
+| `sfm_adapters` | `sfm_adapters::LidarRgbd` component for camera rectification and motion-aligned sparse LiDAR depth |
 | `sfm_bringup` | Validate dataset profiles and load TF, adapters and mapper in one component container |
 
 The mapper defaults to relative, generic inputs `rgb/image`, `depth/image`,
@@ -114,10 +115,10 @@ If the original data are distorted, unregistered, in different units or use a
 custom LiDAR message, an adapter must perform the real conversion. Renaming a
 message's frame ID is not calibration, rectification or depth registration.
 
-For RTK-SLAM Construction Hall 2, the real camera/IMU/LiDAR calibration and bag
-frame names still need inspection. No guessed rig profile is installed. The
-LiDAR-to-camera sparse-depth adapter described in `dataset-selection.md` remains
-required before that dataset can feed the mapper.
+For RTK-SLAM Construction Hall 2, bringup generates the rig profile from the
+publisher's calibration. It supplies `imu_link -> lidar_link` and
+`imu_link -> camera_optical`; RKO-LIO owns `odom -> imu_link`, and graph SLAM owns
+`map -> odom`. See `dataset-selection.md` for calibration direction and timing.
 
 ## Adapter component extension
 
@@ -135,7 +136,7 @@ adapters:
       - [output, /my_camera/registered_depth]
 ```
 
-This is an extension schema, not a bundled plugin. The plugin must exist in the
+The plugin must exist in the
 image's installed workspace; startup fails before playback if it cannot load.
 Implement adapters with a `rclcpp::NodeOptions` constructor and register them with
 `RCLCPP_COMPONENTS_REGISTER_NODE` and `rclcpp_components_register_node(s)`.
@@ -143,7 +144,28 @@ Adapter nodes inherit the profile namespace and simulation clock. Route their TF
 subscriptions explicitly if the profile uses custom TF topics. Add their package
 sources and dependencies to the image when introducing a concrete adapter.
 
+The default demo loads the pinned upstream `rko_lio::ros::OnlineNode` and
+`graphslam::GraphBasedSlamComponent` alongside `sfm_adapters::LidarRgbd`.
+The adapter accepts compressed camera images and exact-stamp deskewed
+`PointCloud2`/`Odometry` pairs. It rectifies the camera, interpolates the body pose
+at a preceding image's timestamp, transforms the scan into that camera pose, and
+z-buffers camera-axis Z into a sparse `32FC1` depth image. RGB, depth, CameraInfo
+and interpolated body odometry share that timestamp. Invalid pixels remain zero.
+
+`playback_topics` optionally restricts bag playback to supported streams.
+`finish_services` lists export services to call after the mapper export, with
+`name`, `type` (`std_srvs/srv/Empty` or `std_srvs/srv/Trigger`) and `timeout` in
+seconds. These are supervisor lifecycle settings; the native ROS launch entry
+point only loads components. For `Empty` services the supervisor cannot infer
+success from the response; the default demo additionally checks exported files.
+
 ## Intra-process communication and export
+
+The Docker launcher automatically opens RViz2 on a local X11/XWayland desktop.
+Its topics are resolved from the same profile as the components, and its fixed
+frame is read from the first mapped cloud. It also receives the configured TF
+remappings and simulation-time setting. The native component launch entry point
+does not start a viewer. Use `./run.sh --headless` to disable desktop visualization.
 
 Bringup sets `use_intra_process_comms=true` for each loaded component. Inputs use
 immutable shared message callbacks through `message_filters`; the mapper transfers
@@ -157,6 +179,11 @@ still uses ROS middleware transport. Image conversion, inference and voxel fusio
 still allocate/copy data. Transient-local outputs also retain samples and may
 publish through middleware for late subscribers. No end-to-end zero-copy or GPU
 memory transport claim is made.
+
+Docker selects Cyclone DDS for those inter-process paths, including bag playback
+and RViz2. The XML configuration is separate from dataset profiles and can be
+overridden with `--dds-config`; it does not change the mapper's topics or QoS.
+See `docker/README.md` for buffer requests, host limits and external publishers.
 
 The mapper exposes `std_srvs/srv/Trigger` at `sfm/save_map` (remappable). The Docker
 supervisor calls it and verifies success before stopping the container, so a

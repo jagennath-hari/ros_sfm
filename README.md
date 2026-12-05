@@ -2,7 +2,8 @@
 
 ROS 2 Jazzy port of the semantic RGB-D mapper. The ROS 1 implementation remains
 on the `semantic_sfm` branch. This branch accepts rectified RGB, registered metric
-depth, camera calibration and external odometry; it does not estimate poses or depth.
+depth, camera calibration and external odometry. The default demo supplies these
+from live LiDAR SLAM and a calibrated camera/LiDAR projection adapter.
 The mapper and calibrated TF tree are ROS 2 C++ components. Dataset profiles wire
 inputs and optional adapters without changing mapper code.
 
@@ -18,13 +19,45 @@ The images above are from the original ROS 1 demo. They are not ROS 2 validation
 Run everything through the repository's Bash launcher:
 
 ```bash
-./run.sh build
-./run.sh smoke --cpu --no-build
-# Map a prepared recording, using CUDA for the supplied segmentation model:
-./run.sh --bag ./data/prepared_bag --model ./models/segmentation.pt --params ./my_params.yaml
+./run.sh
+# CPU alternative, or slower playback on a machine that cannot keep up:
+./run.sh --cpu --rate 0.5
+# Add your trained TorchScript segmentation model:
+./run.sh --model ./models/segmentation.pt
 ```
 
-The default stack is **Ubuntu 24.04, NVIDIA CUDA 12.8.1, PyTorch 2.7.1 cu128,
+The launcher downloads **RTK-SLAM Construction Hall 2** (10.7 GB) and its
+published calibration if absent, verifies SHA-256 checksums, initializes pinned
+Git submodules, builds the Docker stages, and starts bag playback after every
+component loads. Interrupted downloads resume; verified files and Docker build
+layers are reused. Use `--data-dir /path/to/cache` to choose the dataset disk.
+Allow additional disk space for Docker images, build cache and output maps.
+
+On a Linux X11/XWayland desktop, RViz2 opens automatically when the first map
+arrives. The view shows the RGB map, camera trajectory, TF tree, rectified RGB
+and sparse depth. The fixed frame comes from the map header and topics come
+from the active dataset profile. The optional **Semantic labels** display colors
+the cloud's integer `label` field; disable **RGB map** when enabling it.
+
+The map stays visible after playback finishes and map exports complete. Close
+RViz2 or press Ctrl-C to exit; closing RViz2 during playback stops and exports a
+partial run. Use `--headless` for unattended runs. `--viz` explicitly requires a
+local display and reports a missing display before downloading or building.
+Machines without a local display run headless automatically. The Docker image
+includes RViz2, so no host ROS or RViz installation is required. Desktop X11
+authentication needs the host's `xauth` utility when an authority file is used.
+
+RKO-LIO, graph SLAM, camera/LiDAR registration and semantic mapping run
+concurrently in one ROS 2 component container with intra-process communication.
+The container uses **Cyclone DDS** (`rmw_cyclonedds_cpp`) for communication between
+processes, including the bag player and RViz2. Its bundled configuration requests
+larger socket buffers and writer watermarks for image/point-cloud traffic.
+See [DDS settings and host buffer limits](docker/README.md#cyclone-dds-and-large-messages).
+Playback defaults to 1×; keeping up depends on the host. The camera is rectified
+to 800×600 and every second LiDAR scan produces sparse depth (about 5 Hz).
+Without `--model`, this is an RGB geometry baseline with label 0 for all points.
+
+The default stack is **Ubuntu 24.04, NVIDIA CUDA 13.4.3, PyTorch 2.15.0 cu134,
 and ROS 2 Jazzy**. It uses separate NVIDIA CUDA runtime/development images pinned
 by digest, with matching Python and C++ PyTorch libraries. The image can also run
 on CPU with `--cpu`; that flag does not rebuild or replace the CUDA image.
@@ -32,14 +65,18 @@ on CPU with `--cpu`; that flag does not rebuild or replace the CUDA image.
 Docker with Buildx/Bake is required. GPU execution also needs a working NVIDIA
 host driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 The script passes `--gpus all` for GPU runs and checks CUDA initialization inside
-the container. It does not install or modify host drivers. CUDA 12.8/PyTorch GPU
+the container. It does not install or modify host drivers. CUDA 13.4/PyTorch GPU
 compatibility must be checked on the machine that will run the demo.
+The selected CUDA minor version matches the stable
+[PyTorch 2.15 CUDA wheels](https://download.pytorch.org/whl/cu134/torch/).
+See [version selection and driver requirements](docker/README.md#configuration).
 
 | File | Stages and purpose |
 | --- | --- |
 | `docker/Dockerfile.base` | NVIDIA CUDA runtime + PyTorch; separate CUDA development stage with compiler/toolkit |
 | `docker/Dockerfile.ros2` | Jazzy runtime dependencies and separate ROS build dependencies |
-| `docker/Dockerfile` | Compile/test in `builder`; copy only the installed workspace into `runtime` |
+| `docker/Dockerfile.slam` | Build the pinned upstream LiDAR SLAM components; collect their runtime libraries |
+| `docker/Dockerfile` | Compile the application in `builder`; copy its installed workspace into `runtime` |
 | `docker/docker-bake.hcl` | Connect stages across files and load `ros-sfm:jazzy-cuda` locally |
 | `run.sh` | Build, mount inputs/outputs, select CPU/GPU, and start the system |
 
@@ -49,11 +86,22 @@ layers remain cached when only application sources change. PyTorch and the ROS
 repository bootstrap are versioned; apt/transitive Python dependencies are not
 fully locked yet. Pin the final built image digest for the external demo handoff.
 
+Compilation uses `nproc` compiler jobs inside the builder. Override it with
+`BUILD_JOBS=8 ./run.sh` if you want a smaller build budget. Package builds run
+in dependency order, each using that compiler budget. SLAM package selection
+includes all local dependencies of RKO-LIO and graph SLAM, including the upstream
+plugin helper required by colcon. Normal builds do not run tests.
+
 Useful commands:
 
 ```bash
 ./run.sh --help
-./run.sh --cpu                         # Wait for externally published RGB-D/poses
+./run.sh --viz                        # Require RViz2; automatic on a local desktop
+./run.sh --headless                   # Export and exit after playback, without a window
+./run.sh --dds-config ./docker/cyclonedds.xml  # Optional DDS XML override
+./run.sh --external --cpu              # Wait for externally published RGB-D/poses
+./run.sh build                        # Build without downloading the dataset
+./run.sh --no-build                   # Reuse the built image; verify/download dataset
 ./run.sh smoke --no-build              # Test CUDA inference on a working GPU host
 ./run.sh shell --cpu --no-build        # Open the runtime environment
 ./run.sh --cpu --no-build --dry-run     # Inspect commands without writes or Docker calls
@@ -74,13 +122,15 @@ images and CUDA wheels; `./run.sh smoke` must pass on the eventual GPU demo host
 Use `./run.sh --profile ./my_dataset.yaml --bag ./data/prepared_bag --cpu` to load
 the profile's TF tree, optional adapters and mapper into one component container.
 `sfm` owns mapping, `sfm_frames` owns configured static extrinsics, and
-`sfm_bringup` owns profile validation and composition. Co-located components have
-intra-process communication enabled; external bag/SLAM processes still use ROS
+`sfm_bringup` owns profile validation and composition. `sfm_adapters` supplies the
+camera/LiDAR projection component. Co-located components have intra-process
+communication enabled; external bag/SLAM processes still use ROS
 middleware transport.
 
 See [the profile format and TF conventions](docs/components-and-profiles.md).
 A generic profile reuses externally published TF. A synthetic test profile is
-provided for checks; no guessed RTK-SLAM calibration is installed.
+provided for checks. The RTK-SLAM demo generates its profile from the downloaded
+publisher calibration and saves that profile with each run.
 
 ## Mapping your ROS 2 data
 
@@ -112,12 +162,14 @@ output parent directory writable and runs as your host UID/GID. Paths with space
 are supported; comma-containing mount paths are refused.
 
 The container loads each component successfully before starting playback
-(default rate 0.5). When the bag finishes, it lets callbacks drain, stops the mapper
+(default rate 1.0). When the bag finishes, it lets callbacks drain, stops the mapper
 gracefully and checks the mapper's export service result. Ctrl-C also stops playback and requests
-map export. A failed mapper or player returns a nonzero exit code. Without `--bag`,
-the mapper waits for external topics until stopped.
+map export. A failed mapper or player returns a nonzero exit code. Use `--external`
+to wait for external topics until stopped.
 
 For external publishers, use the same `ROS_DOMAIN_ID` as the launcher. The
+container's middleware is Cyclone DDS; select `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`
+in an external ROS environment to use the same implementation. The
 mapper uses sensor-data QoS for inputs and reliable transient-local outputs.
 `CameraInfo` is cached rather than synchronized with every image. RGB, depth and
 odometry use approximate synchronization with a configurable maximum stamp span
@@ -162,23 +214,46 @@ The graph's `map_to_odom` is identity because cloud and poses use the same world
 
 ## Dataset and LiDAR SLAM integration
 
-The selected integration target is **RTK-SLAM Construction Hall Sequence 2**.
-See [the dataset decision and remaining integration work](docs/dataset-selection.md).
-The container currently validates the ROS 2 mapping baseline with synthetic data.
-It does not bundle a real dataset, trained weights, the LiDAR SLAM dependency,
-or the RTK-SLAM camera/depth adapter yet. No real-data accuracy is claimed.
+The default dataset is **RTK-SLAM Construction Hall Sequence 2**. See
+[dataset sources, calibration and limitations](docs/dataset-selection.md).
+[Ryohei's `lidar_slam`](https://github.com/rsasaki0109/lidar_slam) is a Git
+submodule at `external/lidar_slam`, pinned to `3175cbddcad86cf5fd68dc8d6c7b5415620eaf53`.
+Its nested RKO-LIO and NDT dependencies are initialized recursively by `run.sh`.
+For a fresh checkout, `git clone --recurse-submodules` also initializes them.
+No upstream files are modified.
+
+The live semantic map uses `/rko_lio/odometry` in `odom`. Graph SLAM can correct
+the LiDAR map and publish `map -> odom`, but semantic points already fused are
+not rebuilt after loop closures. A final corrected semantic map will require
+trajectory replay or reintegration; that comparison is not implemented here.
+
+The demo exports under `output/run-*/`:
+
+- `semantic_map/`: `map.pcd`, camera `trajectory.tum`, and `run.json` counts.
+- `semantic_map/view.rviz`: profile-specific view configuration when RViz2 is used.
+- `lidar_slam/`: upstream map bundle, optimized submap trajectory and pose graph.
+- `profile.yaml`: calibrated component configuration used for this run.
+- `pipeline.json`: upstream revision, playback rate, model presence and completion status.
+
+This live integration has not yet been built or run end to end. No real-data
+accuracy or guaranteed wall-clock real-time performance is claimed. Trained
+segmentation weights and learned depth estimation are separate follow-up work.
+RViz2 display forwarding has not yet been exercised in the rebuilt image.
 
 ## Native build
 
 On a ROS 2 Jazzy Ubuntu 24.04 development host, install the dependencies listed in
 `docker/install-ros2.sh` (development mode) and a C++11-ABI-compatible LibTorch
-distribution (or the matching PyTorch wheel). Set `CMAKE_PREFIX_PATH` to its CMake package location
+distribution (or the matching PyTorch wheel). The mapper uses C++20 for the
+current PyTorch headers. Initialize the submodules and
+install their dependencies with rosdep as shown in `docker/Dockerfile.slam`.
+Set `CMAKE_PREFIX_PATH` to PyTorch's CMake package location
 as shown in `docker/Dockerfile.base`, source ROS, then run from this repository:
 
 ```bash
-colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=ON
+colcon build --packages-up-to sfm_bringup --cmake-args -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=ON -DGRAPH_BASED_SLAM_ENABLE_3D_BBS=OFF
 source install/setup.bash
-colcon test
+colcon test --packages-select sfm sfm_frames sfm_bringup
 colcon test-result --verbose
 ros2 run sfm smoke_test.py
 ```

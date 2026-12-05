@@ -36,7 +36,7 @@ def _numbers(value, size, label):
 def load_profile(path):
     data = _mapping(yaml.safe_load(Path(path).read_text()), 'profile')
     _keys(data, ('schema_version', 'name', 'namespace', 'topics', 'outputs',
-                 'static_transforms', 'mapper', 'adapters'), 'profile')
+                 'static_transforms', 'mapper', 'adapters', 'playback_topics', 'finish_services'), 'profile')
     if type(data.get('schema_version')) is not int or data['schema_version'] != 1:
         raise ValueError('Expected schema_version: 1')
     result = deepcopy(data)
@@ -101,6 +101,22 @@ def load_profile(path):
         if not isinstance(remaps, list) or any(not isinstance(p, list) or len(p) != 2 or
                                              any(not isinstance(v, str) or not v for v in p) for p in remaps):
             raise ValueError('Adapter remappings must be [source, target] pairs')
+    playback_topics = result.setdefault('playback_topics', [])
+    if not isinstance(playback_topics, list) or any(not isinstance(v, str) or not v for v in playback_topics):
+        raise ValueError('playback_topics must be a list of nonempty topic names')
+    services = result.setdefault('finish_services', [])
+    if not isinstance(services, list):
+        raise ValueError('finish_services must be a list')
+    for service in services:
+        _mapping(service, 'finish service')
+        _keys(service, ('name', 'type', 'timeout'), 'finish service')
+        if not isinstance(service.get('name'), str) or not service['name']:
+            raise ValueError('finish service needs a name')
+        if service.get('type') not in ('std_srvs/srv/Empty', 'std_srvs/srv/Trigger'):
+            raise ValueError('Unsupported finish service type')
+        timeout = service.setdefault('timeout', 30.)
+        if isinstance(timeout, bool) or not isinstance(timeout, (float, int)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('finish service timeout must be positive')
     return result
 
 

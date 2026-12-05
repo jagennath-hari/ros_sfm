@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <!-- Select the host interface without assuming another machine's NIC name. -->
+      <Interfaces>
+        <NetworkInterface autodetermine="true"/>
+      </Interfaces>
+      <!-- Multicast discovery, unicast bulk image/point-cloud traffic. -->
+      <AllowMulticast>spdp</AllowMulticast>
+    </General>
+    <Discovery>
+      <!-- Also discover local processes when multicast is unavailable. -->
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>99</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer Address="127.0.0.1"/>
+      </Peers>
+    </Discovery>
+    <Internal>
+      <!-- Request larger buffers, but accept the host's existing kernel limits. -->
+      <SocketReceiveBufferSize max="8 MiB"/>
+      <SocketSendBufferSize max="8 MiB"/>
+      <!-- Allow bursts of large samples before reliable writers are throttled. -->
+      <Watermarks>
+        <WhcLow>1 MiB</WhcLow>
+        <WhcHighInit>8 MiB</WhcHighInit>
+        <WhcHigh>32 MiB</WhcHigh>
+      </Watermarks>
+    </Internal>
+  </Domain>
+</CycloneDDS>

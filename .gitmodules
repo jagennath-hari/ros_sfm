@@ -1,0 +1,3 @@
+[submodule "lidar_slam"]
+	path = external/lidar_slam
+	url = https://github.com/rsasaki0109/lidar_slam.git

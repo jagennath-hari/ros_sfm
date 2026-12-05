@@ -7,6 +7,7 @@ jobs:
       SFM_IMAGE: ros-sfm:ci
       TORCH_FLAVOR: cpu
       SFM_BUILD_TESTING: "ON"
+      SFM_WITH_TENSORRT: "OFF"
       CUDA_RUNTIME_IMAGE: ubuntu:24.04
       CUDA_DEVEL_IMAGE: ubuntu:24.04
     steps:

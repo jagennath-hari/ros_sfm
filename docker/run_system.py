@@ -11,6 +11,7 @@ import time
 import uuid
 import json
 import yaml
+import tempfile
 
 
 def stop(process):
@@ -35,6 +36,8 @@ def main():
     parser.add_argument('--params')
     parser.add_argument('--profile')
     parser.add_argument('--model')
+    parser.add_argument('--semantics', choices=('baseline', 'sam3-clip'), default='baseline')
+    parser.add_argument('--semantic-config', default='/opt/sfm-models/automatic.yaml')
     parser.add_argument('--dataset', choices=('rtk-slam-construction2',))
     parser.add_argument('--calibration')
     parser.add_argument('--viz', action='store_true', help='Open RViz2 when the first map is available')
@@ -52,6 +55,15 @@ def main():
             parser.error(f'--{name} does not exist: {path}')
     if Path(args.output).exists():
         parser.error('--output already exists; select a fresh run directory')
+    bundle = None
+    if args.semantics == 'sam3-clip':
+        if args.device != 'cuda' or args.model:
+            parser.error('SAM 3 / OpenCLIP requires CUDA, without --model')
+        with tempfile.TemporaryDirectory(prefix='sfm-model-prepare-') as temporary:
+            result = Path(temporary)/'bundle-path'
+            subprocess.run(['sfm-prepare-models', '--config', args.semantic_config,
+                            '--cache', '/models/cache', '--result', str(result)], check=True)
+            bundle = result.read_text().strip()
 
     import rclpy
     from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -86,6 +98,9 @@ def main():
     overrides = {'device': args.device, 'output_dir': str(semantic_output)}
     if args.model:
         overrides['model_path'] = args.model
+    if bundle:
+        overrides.update(use_gpu_semantics=True, semantic_bundle=bundle)
+        profile['mapper']['use_gpu_semantics'] = True
     plan = component_plan(profile, args.params, overrides, use_sim_time=bool(args.bag))
     if args.device == 'cuda':
         import torch
@@ -94,7 +109,7 @@ def main():
         torch.zeros(1, device='cuda')
         print(f'Using GPU: {torch.cuda.get_device_name(0)}', flush=True)
 
-    container = player = observer = save_client = rviz = None
+    container = player = observer = save_client = rviz = semantic_stop_client = None
     rviz_subscription = None
     rviz_frame = None
     rviz_tracked_frame = None
@@ -173,6 +188,17 @@ def main():
                     root/'lidar_slam'/'trajectory_optimized.tum']
         if any(not path.is_file() or path.stat().st_size == 0 for path in required):
             raise RuntimeError('A required map/trajectory export is missing; inspect the run logs')
+        if bundle:
+            semantic = root/'semantic_map'
+            report = json.loads((semantic/'run.json').read_text())
+            if not report.get('gpu_semantics_enabled') or report.get('embedding_dim') != 512:
+                raise RuntimeError('The semantic export did not use the requested GPU backend')
+            expected = {'region_features.f32': report['feature_rows']*512*4}
+            for name, size in expected.items():
+                if not (semantic/name).is_file() or (semantic/name).stat().st_size != size:
+                    raise RuntimeError(f'Semantic export size mismatch: {name}')
+            if not (semantic/'semantic_model.yaml').is_file() or not (semantic/'features.yaml').is_file():
+                raise RuntimeError('Semantic model/class manifest missing from export')
 
     try:
         observer = rclpy.create_node(f'sfm_runner_{uuid.uuid4().hex[:8]}')
@@ -216,6 +242,13 @@ def main():
             if component['plugin'] == 'sfm::SemanticSfm':
                 mapper_loaded = True
         components_loaded = True
+        if bundle:
+            from std_msgs.msg import Header
+            def mapping_progress(_message):
+                last_pose_activity[0] = time.monotonic()
+            semantic_progress = observer.create_subscription(
+                Header, resolve_name(profile, profile['outputs']['progress']), mapping_progress, 10)
+            semantic_stop_client = observer.create_client(Trigger, resolve_name(profile, 'semantics/stop'))
         print(f'Components loaded in /{container_name}; intra-process communication enabled.', flush=True)
         save_name = resolve_name(profile, profile['outputs']['save_map'])
         save_client = observer.create_client(Trigger, save_name)
@@ -260,6 +293,14 @@ def main():
         if components_loaded and container is not None and container.poll() is None:
             try:
                 drain_inputs()
+                if semantic_stop_client is not None:
+                    if not semantic_stop_client.wait_for_service(timeout_sec=5):
+                        raise RuntimeError('Semantic inference stop service unavailable')
+                    response = wait_response(semantic_stop_client.call_async(Trigger.Request()),
+                                             timeout=300, allow_interrupted=True)
+                    if not response.success:
+                        raise RuntimeError('Semantic inference did not stop cleanly')
+                    drain_inputs()
             except Exception as error:
                 if failure is None:
                     failure = error
@@ -326,7 +367,8 @@ def main():
             'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
             'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',
             'semantic_history_rebuilt_after_loop_closure': False,
-            'segmentation_model_supplied': bool(args.model),
+            'segmentation_model_supplied': bool(args.model or bundle),
+            'semantics': args.semantics, 'semantic_bundle': bundle,
             'visualization_requested': args.viz,
             'interrupted': interrupted and not playback_completed, 'completed': playback_completed,
         }, indent=2) + '\n')

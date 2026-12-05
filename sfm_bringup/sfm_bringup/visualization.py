@@ -16,15 +16,20 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
     manager['Views']['Current']['Target Frame'] = tracked_frame
     manager['Views']['Saved'].insert(0, deepcopy(manager['Views']['Current']))
     routes = {
-        'RGB map': profile['outputs']['cloud'],
-        'Semantic labels': profile['outputs']['cloud'],
+        'Map': profile['outputs']['cloud'],
         'Camera trajectory': profile['outputs']['trajectory'],
         'RGB image': profile['topics']['rgb'],
         'Sparse depth': profile['topics']['depth'],
+        'Semantic overlay': profile['outputs']['overlay'],
+        'LiDAR alignment': profile['topics']['alignment'],
     }
     for display in manager['Displays']:
         if display['Name'] in routes:
             display['Topic']['Value'] = resolve_name(profile, routes[display['Name']])
+        if display['Name'] == 'Semantic overlay':
+            display['Enabled'] = display['Value'] = profile['mapper'].get('use_gpu_semantics', False)
+        if display['Name']=='Map' and profile['mapper'].get('use_gpu_semantics',False):
+            display['Color Transformer']='FeatureRegions'
     destination = Path(destination)
     destination.write_text(yaml.safe_dump(config, sort_keys=False))
     return destination

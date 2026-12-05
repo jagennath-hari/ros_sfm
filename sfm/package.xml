@@ -9,6 +9,7 @@
   <buildtool_depend>rosidl_default_generators</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
+  <depend condition="$SFM_WITH_TENSORRT == 'ON'">sfm_perception</depend>
   <depend>std_srvs</depend>
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>

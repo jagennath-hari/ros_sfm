@@ -16,10 +16,12 @@ packages=(
   ros-jazzy-rosbag2 libpcl-common1.14 libpcl-io1.14
   ros-jazzy-rviz2 libgl1-mesa-dri libglx-mesa0
   ros-jazzy-rmw-cyclonedds-cpp
+  libyaml-cpp0.8
 )
 if [[ "$mode" == devel ]]; then
   packages+=(python3-colcon-common-extensions ros-jazzy-ament-cmake-gtest
     ros-jazzy-pcl-conversions ros-jazzy-tf2-eigen)
+  packages+=(libyaml-cpp-dev)
 fi
 apt-get install -y --no-install-recommends "${packages[@]}"
 rm -rf /var/lib/apt/lists/*

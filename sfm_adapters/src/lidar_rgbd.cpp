@@ -69,6 +69,7 @@ public:
     const auto qos = rclcpp::SensorDataQoS().keep_last(20);
     rgb_pub_ = create_publisher<sensor_msgs::msg::Image>("rgb/image", qos);
     depth_pub_ = create_publisher<sensor_msgs::msg::Image>("depth/image", qos);
+    alignment_pub_ = create_publisher<sensor_msgs::msg::Image>("depth/overlay", qos);
     info_pub_ = create_publisher<sensor_msgs::msg::CameraInfo>("camera_info", qos);
     odom_pub_ = create_publisher<Odom>("camera_odometry", qos);
     image_sub_ = create_subscription<Compressed>(rgb_topic, qos,
@@ -181,6 +182,15 @@ private:
       auto depth_message = std::make_unique<sensor_msgs::msg::Image>();
       cv_bridge::CvImage(header, "bgr8", rgb).toImageMsg(*rgb_message);
       cv_bridge::CvImage(header, "32FC1", depth).toImageMsg(*depth_message);
+      if (alignment_pub_->get_subscription_count()) {
+        cv::Mat overlay = rgb.clone();
+        for (int v=0; v<height_; ++v) for (int u=0; u<width_; ++u) {
+          const float z=depth.at<float>(v,u);
+          if (z>0) cv::circle(overlay, cv::Point(u,v), 1,
+            cv::Scalar(255.f*(1-z/max_depth_), 64, 255.f*z/max_depth_), -1);
+        }
+        alignment_pub_->publish(*cv_bridge::CvImage(header, "bgr8", overlay).toImageMsg());
+      }
       rgb_pub_->publish(std::move(rgb_message));
       depth_pub_->publish(std::move(depth_message));
       odom_pub_->publish(std::move(aligned_odom));
@@ -198,6 +208,7 @@ private:
   std::shared_ptr<message_filters::Synchronizer<Sync>> sync_;
   rclcpp::Subscription<Compressed>::SharedPtr image_sub_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr rgb_pub_, depth_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr alignment_pub_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr info_pub_;
   rclcpp::Publisher<Odom>::SharedPtr odom_pub_;
   std::deque<Compressed::ConstSharedPtr> images_;

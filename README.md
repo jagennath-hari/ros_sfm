@@ -19,7 +19,10 @@ The images above are from the original ROS 1 demo. They are not ROS 2 validation
 Run everything through the repository's Bash launcher:
 
 ```bash
+# Both model checkpoints are public; no HF token/approval is needed:
 ./run.sh
+# Geometry/calibration baseline without downloading models:
+./run.sh --baseline
 # CPU alternative, or slower playback on a machine that cannot keep up:
 ./run.sh --cpu --rate 0.5
 # Add your trained TorchScript segmentation model:
@@ -35,13 +38,16 @@ Allow additional disk space for Docker images, build cache and output maps.
 
 On a Linux X11/XWayland desktop, RViz2 opens automatically when the first map
 and platform pose arrive. The default view follows the platform with an upright
-camera, showing the RGB map, trajectory, TF frame axes/names and rectified RGB.
+camera, showing the single map cloud, trajectory, TF frame axes/names and
+rectified RGB. GPU mode colors persistent feature groups; geometry mode shows RGB.
 Sparse depth is an optional display, disabled initially to keep the view clear.
 The fixed frame comes from the map header, the follow frame comes from
 `Odometry.child_frame_id`, and topics come from the active dataset profile.
 In the Views panel, double-click **Map overview** for a fixed world view or
-**Follow platform** to resume tracking. The optional **Semantic labels** display colors
-the cloud's integer `label` field; disable **RGB map** when enabling it.
+**Follow platform** to resume tracking. In the Map display, switch Color Transformer
+between RGB8, FeatureRegions and Intensity (select `semantic_confidence`,
+`observation_count` or `query_score`). Enable **LiDAR alignment** to inspect
+projected depth against image edges.
 
 The map stays visible after playback finishes and map exports complete. Close
 RViz2 or press Ctrl-C to exit; closing RViz2 during playback stops and exports a
@@ -59,33 +65,52 @@ larger socket buffers and writer watermarks for image/point-cloud traffic.
 See [DDS settings and host buffer limits](docker/README.md#cyclone-dds-and-large-messages).
 Playback defaults to 1×; keeping up depends on the host. The camera is rectified
 to 800×600 and every second LiDAR scan produces sparse depth (about 5 Hz).
-Without `--model`, this is an RGB geometry baseline with label 0 for all points.
+GPU runs use pretrained **SAM3-LiteText-S1-16 + OpenCLIP with TensorRT FP16**.
+Automatic point-grid masks require no semantic class list. The mapper fuses region
+embeddings across geometrically consistent observations, keeping compact feature
+references in one map cloud. The first run
+downloads pinned weights and prepares GPU-specific engines in `models/cache`;
+subsequent runs verify and reuse them. Both checkpoints download anonymously;
+no Hugging Face approval or token is required. `--baseline` or `--cpu` selects
+geometry with label zero; `--model` selects the existing TorchScript backend.
+See [model preparation, CUDA buffer transport and feature exports](sfm_perception/README.md).
+To query the running feature map from another terminal:
 
-The default stack is **Ubuntu 24.04, NVIDIA CUDA 13.4.3, PyTorch 2.15.0 cu134,
-and ROS 2 Jazzy**. It uses separate NVIDIA CUDA runtime/development images pinned
-by digest, with matching Python and C++ PyTorch libraries. The image can also run
+```bash
+./run.sh --no-build -- sfm-query-map --text 'fire extinguisher'
+```
+
+Select Intensity / `query_score` in RViz. Changing the query reuses the stored
+features and engines. Saved maps include `region_features.f32` and `features.yaml`;
+keep those files with `map.pcd`.
+
+The default stack is **Ubuntu 24.04, NVIDIA CUDA 13.4.3, TensorRT 11.4.0.106,
+PyTorch 2.15.0 cu134, and ROS 2 Jazzy**. Both base stages use the pinned NVIDIA
+TensorRT 26.10 image, with matching Python and C++ PyTorch libraries. The image can also run
 on CPU with `--cpu`; that flag does not rebuild or replace the CUDA image.
 
 Docker with Buildx/Bake is required. GPU execution also needs a working NVIDIA
 host driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 The script passes `--gpus all` and `NVIDIA_DRIVER_CAPABILITIES=all` for GPU runs and checks CUDA initialization inside
-the container. It does not install or modify host drivers. CUDA 13.4/PyTorch GPU
+the container. It does not install or modify host drivers. CUDA 13.4.3/PyTorch GPU
 compatibility must be checked on the machine that will run the demo.
-The selected CUDA minor version matches the stable
-[PyTorch 2.15 CUDA wheels](https://download.pytorch.org/whl/cu134/torch/).
+The stable [PyTorch 2.15 CUDA wheels](https://download.pytorch.org/whl/cu134/torch/)
+use CUDA 13.4; model export and the optional TorchScript backend retain that wheel.
 See [version selection and driver requirements](docker/README.md#configuration).
 
 | File | Stages and purpose |
 | --- | --- |
-| `docker/Dockerfile.base` | NVIDIA CUDA runtime + PyTorch; separate CUDA development stage with compiler/toolkit |
+| `docker/Dockerfile.base` | Pinned NVIDIA TensorRT base + PyTorch; runtime and development stages |
 | `docker/Dockerfile.ros2` | Jazzy runtime dependencies and separate ROS build dependencies |
 | `docker/Dockerfile.slam` | Build the pinned upstream LiDAR SLAM components; collect their runtime libraries |
+| `docker/Dockerfile.models` | Install pinned LiteText/OpenCLIP export tooling; no checkpoint downloads during build |
 | `docker/Dockerfile` | Compile the application in `builder`; copy its installed workspace into `runtime` |
 | `docker/docker-bake.hcl` | Connect stages across files and load `ros-sfm:jazzy-cuda` locally |
 | `run.sh` | Build, mount inputs/outputs, select CPU/GPU, and start the system |
 
-The final application image excludes the source, build and test-result trees and
-does not inherit the development image's compilers or CUDA toolkit. Base and ROS
+The final application image excludes application source, build and test-result
+trees. The NVIDIA TensorRT base retains its toolkit/compiler for first-use
+engine tooling. Base and ROS
 layers remain cached when only application sources change. PyTorch and the ROS
 repository bootstrap are versioned; apt/transitive Python dependencies are not
 fully locked yet. Pin the final built image digest for the external demo handoff.
@@ -105,6 +130,8 @@ Useful commands:
 ./run.sh --dds-config ./docker/cyclonedds.xml  # Optional DDS XML override
 ./run.sh --external --cpu              # Wait for externally published RGB-D/poses
 ./run.sh build                        # Build without downloading the dataset
+./run.sh prepare-models               # Prepare cached FP16 engines without dataset playback
+./run.sh --baseline                   # Geometry and alignment checks without model access
 ./run.sh --no-build                   # Reuse the built image; verify/download dataset
 ./run.sh smoke --no-build              # Test CUDA inference on a working GPU host
 ./run.sh shell --cpu --no-build        # Open the runtime environment
@@ -118,7 +145,7 @@ It is not a trained model or a real-data demonstration. Runtime image smoke test
 also catch libraries that are present in the builder but missing after packaging.
 
 CI exercises the same graph using `TORCH_FLAVOR=cpu` and Ubuntu base-image
-overrides because hosted runners do not have GPUs. The default graph uses NVIDIA
+overrides plus `SFM_WITH_TENSORRT=OFF` because hosted runners do not have GPUs. The default graph uses NVIDIA
 images and CUDA wheels; `./run.sh smoke` must pass on the eventual GPU demo host.
 
 ## Dataset profiles and components
@@ -187,8 +214,9 @@ Each run uses a fresh output directory and receives
 An existing output directory is refused. The default is a new timestamped
 subdirectory under `output/`. Forced termination does not export results.
 
-With no model configured, the mapper runs a geometry baseline with label 0 for every
-point. To enable segmentation, pass `--model /path/to/weights.pt` to `run.sh`.
+The direct mapper defaults to geometry with label 0. The GPU launcher configures
+the composed SAM3-LiteText/OpenCLIP path automatically. For the optional earlier
+TorchScript backend, pass `--model /path/to/weights.pt` to `run.sh`.
 The TorchScript model must accept RGB float tensors `[1,3,H,W]`, normalized by
 ImageNet mean/std, and return a logits tensor `[1,C,H,W]` with up to 256 classes.
 Lower-resolution output labels are resized with nearest-neighbour sampling.

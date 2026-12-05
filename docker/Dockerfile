@@ -5,16 +5,20 @@ COPY sfm /ws/src/sfm
 COPY sfm_frames /ws/src/sfm_frames
 COPY sfm_bringup /ws/src/sfm_bringup
 COPY sfm_adapters /ws/src/sfm_adapters
+COPY sfm_perception /ws/src/sfm_perception
 ARG SFM_WITH_TORCH=ON
+ARG SFM_WITH_TENSORRT=ON
+ENV SFM_WITH_TENSORRT=${SFM_WITH_TENSORRT}
 ARG SFM_BUILD_TESTING=OFF
 ARG BUILD_JOBS=auto
 RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
+    if [ "$SFM_WITH_TENSORRT" != ON ]; then touch /ws/src/sfm_perception/COLCON_IGNORE; fi && \
     sfm-build --cmake-args \
-      -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=${SFM_WITH_TORCH} -DBUILD_TESTING=${SFM_BUILD_TESTING} \
+      -DCMAKE_BUILD_TYPE=Release -DSFM_WITH_TORCH=${SFM_WITH_TORCH} -DSFM_WITH_TENSORRT=${SFM_WITH_TENSORRT} -DBUILD_TESTING=${SFM_BUILD_TESTING} \
       --no-warn-unused-cli && \
     if [ "$SFM_BUILD_TESTING" = ON ]; then colcon test --event-handlers console_direct+ && colcon test-result --verbose; fi
 
-FROM sfm_slam_runtime AS runtime
+FROM sfm_models_runtime AS runtime
 WORKDIR /ws
 COPY --from=builder /ws/install /ws/install
 COPY docker/entrypoint.sh /usr/local/bin/sfm-entrypoint

@@ -27,3 +27,17 @@ external/lidar_slam/docs/assets/
 external/lidar_slam/lidarslam/images/
 external/lidar_slam/**/__pycache__
 sfm_adapters/**/__pycache__
+!sfm_perception/
+!sfm_perception/**
+sfm_perception/**/__pycache__
+!scripts/
+!scripts/prepare_models.py
+!scripts/litetext_export.py
+!external/open_clip/
+!external/open_clip/**
+!external/efficientsam3/
+!external/efficientsam3/**
+external/open_clip/.git
+external/efficientsam3/.git
+external/open_clip/**/__pycache__
+external/efficientsam3/**/__pycache__

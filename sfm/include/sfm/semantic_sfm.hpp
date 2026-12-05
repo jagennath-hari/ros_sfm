@@ -14,6 +14,10 @@
 #include "sfm/mapping.hpp"
 #include "sfm/segmentation.hpp"
 #include "sfm/msg/map_graph.hpp"
+#ifdef SFM_WITH_TENSORRT
+#include <message_filters/simple_filter.h>
+#include "sfm_perception/frame.hpp"
+#endif
 
 namespace sfm {
 using Image = sensor_msgs::msg::Image;
@@ -36,12 +40,28 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr info_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;
+  void publishCloud();
+  std_msgs::msg::Header cloud_header_;
+  rclcpp::TimerBase::SharedPtr cloud_timer_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<sfm::msg::MapGraph>::SharedPtr graph_pub_;
   nav_msgs::msg::Path path_;
   sfm::msg::MapGraph graph_;
   std::unique_ptr<sfm::VoxelMap> map_;
   std::unique_ptr<sfm::Segmentation> segmenter_;
+  bool gpu_semantics_{false};
+  uint64_t feature_rows_{0};
+  std::vector<std::string> class_names_;
+  rclcpp::Publisher<Image>::SharedPtr labels_pub_, overlay_pub_;
+  rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr progress_pub_;
+#ifdef SFM_WITH_TENSORRT
+  struct ReadyImages : message_filters::SimpleFilter<Image> {
+    void add(const Image::ConstSharedPtr &message) { signalMessage(message); }
+  } ready_images_;
+  rclcpp::Subscription<sfm_perception::Frame>::SharedPtr semantic_sub_;
+  std::map<int64_t, std::shared_ptr<const sfm_perception::Frame>> semantic_frames_;
+#endif
   int stride_, max_frames_;
   double min_depth_, max_depth_;
   int64_t processed_{0}, rejected_{0};

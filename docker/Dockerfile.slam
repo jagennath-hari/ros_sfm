@@ -29,8 +29,9 @@ RUN source /opt/ros/jazzy/setup.bash && \
         -DRKO_LIO_BUILD_TESTS=OFF -DGRAPH_BASED_SLAM_ENABLE_3D_BBS=OFF --no-warn-unused-cli
 COPY external/lidar_slam/lidarslam/param/lidarslam.yaml /opt/lidar_slam/share/integration/graph.yaml
 COPY external/lidar_slam/docker/collect_runtime_apt_packages.py /tmp/slam_runtime_packages.py
+COPY docker/slam_runtime.py /tmp/slam_runtime.py
 RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
-    python3 -c 'import sys; from pathlib import Path; sys.path.insert(0,"/tmp"); import slam_runtime_packages as c; p,_=c.collect_packages(Path("/opt/lidar_slam"),"jazzy",commands=(),modules=(),explicit_packages=()); Path("/tmp/slam-runtime-apt.txt").write_text("\n".join(p)+"\n")' && \
+    python3 /tmp/slam_runtime.py collect --collector /tmp/slam_runtime_packages.py && \
     printf '%s\n' "$LIDARSLAM_REVISION" > /opt/lidar_slam/share/integration/revision
 
 FROM sfm_ros2_runtime AS runtime
@@ -39,3 +40,8 @@ COPY --from=devel /tmp/slam-runtime-apt.txt /tmp/slam-runtime-apt.txt
 RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/slam-runtime-apt.txt \
     && rm /tmp/slam-runtime-apt.txt && rm -rf /var/lib/apt/lists/*
 COPY --from=devel /opt/lidar_slam /opt/lidar_slam
+COPY --from=devel /tmp/slam_runtime_packages.py /tmp/slam_runtime_packages.py
+COPY docker/slam_runtime.py /tmp/slam_runtime.py
+RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
+    python3 /tmp/slam_runtime.py verify --collector /tmp/slam_runtime_packages.py && \
+    rm /tmp/slam_runtime.py /tmp/slam_runtime_packages.py

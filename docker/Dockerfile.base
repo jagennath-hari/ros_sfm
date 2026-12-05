@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
-ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04@sha256:534ea2e94fd17f053b4422d094f50a43a7e75a03240c4b89cbe9ad42085ec1c3
-ARG CUDA_DEVEL_IMAGE=nvidia/cuda:13.4.3-cudnn-devel-ubuntu24.04@sha256:f2d23b75391766a02175908d3fa1c2afee9849aa13d09326d71649de2b33cfe9
+# NGC 26.10: Ubuntu 24.04, CUDA 13.4.3, TensorRT 11.4. Unlike the CUDA
+# TensorRT tags, this manifest includes both x86-64 and ARM64 platforms.
+ARG CUDA_RUNTIME_IMAGE=nvcr.io/nvidia/tensorrt:26.10-py3@sha256:5dc4ec725eef8a76c32358f3a5b2de11c474402973c4abf9554cf233d002b704
+ARG CUDA_DEVEL_IMAGE=nvcr.io/nvidia/tensorrt:26.10-py3@sha256:5dc4ec725eef8a76c32358f3a5b2de11c474402973c4abf9554cf233d002b704
 
 FROM ${CUDA_RUNTIME_IMAGE} AS runtime
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

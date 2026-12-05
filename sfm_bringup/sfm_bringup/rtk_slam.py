@@ -73,10 +73,11 @@ def build_profile(calibration_path, output_root):
     return {
         'schema_version': 1, 'name': 'rtk_slam_construction_seq2_live',
         'topics': {'rgb': '/sfm/input/rgb', 'depth': '/sfm/input/depth',
-                   'camera_info': '/sfm/input/camera_info', 'odometry': '/sfm/input/odometry'},
+                   'camera_info': '/sfm/input/camera_info', 'odometry': '/sfm/input/odometry',
+                   'alignment': '/sfm/input/alignment'},
         'static_transforms': [lidar_edge, camera_edge],
         'mapper': {'pixel_stride': 1, 'leaf_size': 0.1, 'max_depth': 30.,
-                   'sync_slop': 0.005, 'sync_queue_size': 50},
+                   'max_voxels': 5000000, 'sync_slop': 0.005, 'sync_queue_size': 100},
         'playback_topics': ['/camera/image_raw/compressed', '/livox/points', '/livox/imu'],
         'finish_services': [{'name': '/map_save', 'type': 'std_srvs/srv/Empty', 'timeout': 120.}],
         'adapters': [
@@ -96,6 +97,7 @@ def build_profile(calibration_path, output_root):
                             # Official released image stamps already include Kalibr's offset.
                             'camera_time_offset': 0., 'max_image_age': 0.08, 'max_pose_gap': 0.25},
              'remappings': [['rgb/image','/sfm/input/rgb'], ['depth/image','/sfm/input/depth'],
+                            ['depth/overlay','/sfm/input/alignment'],
                             ['camera_info','/sfm/input/camera_info'], ['camera_odometry','/sfm/input/odometry']]},
         ],
     }

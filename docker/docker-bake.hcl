@@ -3,12 +3,13 @@ variable "TORCH_FLAVOR" { default = "cu134" }
 variable "TORCH_VERSION" { default = "2.15.0" }
 variable "BUILD_JOBS" { default = "auto" }
 variable "SFM_BUILD_TESTING" { default = "OFF" }
+variable "SFM_WITH_TENSORRT" { default = "ON" }
 variable "LIDARSLAM_REVISION" { default = "3175cbddcad86cf5fd68dc8d6c7b5415620eaf53" }
 variable "CUDA_RUNTIME_IMAGE" {
-  default = "nvidia/cuda:13.4.3-cudnn-runtime-ubuntu24.04@sha256:534ea2e94fd17f053b4422d094f50a43a7e75a03240c4b89cbe9ad42085ec1c3"
+  default = "nvcr.io/nvidia/tensorrt:26.10-py3@sha256:5dc4ec725eef8a76c32358f3a5b2de11c474402973c4abf9554cf233d002b704"
 }
 variable "CUDA_DEVEL_IMAGE" {
-  default = "nvidia/cuda:13.4.3-cudnn-devel-ubuntu24.04@sha256:f2d23b75391766a02175908d3fa1c2afee9849aa13d09326d71649de2b33cfe9"
+  default = "nvcr.io/nvidia/tensorrt:26.10-py3@sha256:5dc4ec725eef8a76c32358f3a5b2de11c474402973c4abf9554cf233d002b704"
 }
 group "default" { targets = ["runtime"] }
 target "base-runtime" {
@@ -55,14 +56,20 @@ target "slam-runtime" {
   }
   args = { LIDARSLAM_REVISION = LIDARSLAM_REVISION, BUILD_JOBS = BUILD_JOBS }
 }
+target "models-runtime" {
+  context = "."
+  dockerfile = "docker/Dockerfile.models"
+  contexts = { sfm_slam_runtime = "target:slam-runtime" }
+  args = { SFM_WITH_TENSORRT = SFM_WITH_TENSORRT, TORCH_FLAVOR = TORCH_FLAVOR }
+}
 target "runtime" {
   context = "."
   dockerfile = "docker/Dockerfile"
   target = "runtime"
   contexts = {
-    sfm_slam_runtime = "target:slam-runtime"
+    sfm_models_runtime = "target:models-runtime"
     sfm_slam_devel = "target:slam-devel"
   }
-  args = { SFM_BUILD_TESTING = SFM_BUILD_TESTING, BUILD_JOBS = BUILD_JOBS }
+  args = { SFM_BUILD_TESTING = SFM_BUILD_TESTING, BUILD_JOBS = BUILD_JOBS, SFM_WITH_TENSORRT = SFM_WITH_TENSORRT }
   tags = [SFM_IMAGE]
 }

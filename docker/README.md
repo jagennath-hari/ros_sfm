@@ -9,7 +9,8 @@ path from another directory. See `./run.sh --help` and the root README for input
 
 1. `Dockerfile.base:runtime` -> `Dockerfile.ros2:runtime` -> `Dockerfile.slam:runtime`.
 2. `Dockerfile.base:devel` -> `Dockerfile.ros2:devel` -> `Dockerfile.slam:devel` -> `Dockerfile:builder`.
-3. `Dockerfile:runtime` starts from the SLAM runtime and copies `/ws/install` from builder.
+3. `Dockerfile.models` installs pinned export tooling on the SLAM runtime.
+4. `Dockerfile:runtime` starts from the model runtime and copies `/ws/install` from builder.
 
 Named Bake contexts supply the `sfm_base_*`, `sfm_ros2_*` and `sfm_slam_*` inputs. A standalone
 `docker build -f docker/Dockerfile .` cannot resolve that graph; use the launcher
@@ -21,17 +22,36 @@ docker buildx bake -f docker/docker-bake.hcl --load ros2-devel \
   --set ros2-devel.tags=ros-sfm:jazzy-cuda-devel
 ```
 
-Base images are the NVIDIA CUDA 13.4.3 cuDNN Ubuntu 24.04 runtime/development pair,
-pinned by digest. PyTorch 2.15.0 cu134 is shared at the same path in both stages;
-its C++11 ABI is checked during the build. The CUDA toolkit stays in the builder.
+Both base stages use NVIDIA TensorRT 26.10, pinned by manifest digest. It contains
+Ubuntu 24.04, CUDA 13.4.3, and TensorRT 11.4.0.106. PyTorch 2.15.0 cu134 is shared at
+the same path in both stages; its C++11 ABI is checked during the build.
 A configured architecture list permits compilation without an attached GPU;
 prebuilt PyTorch kernels retain their own GPU architecture support.
 
-The final image contains only installed application artifacts on top of runtime
+The final image contains installed application artifacts on top of runtime
 libraries. `Dockerfile.slam` uses upstream's library-dependency collector to
 install the apt packages needed by its compiled artifacts. ROS Debian packages
 can themselves include headers, but the runtime
-does not inherit the development compiler/toolkit or workspace build/source trees.
+does not inherit workspace build/source trees. The NGC base itself retains its
+compiler/toolkit. See [FP16 preparation and GPU buffer ownership](../sfm_perception/README.md).
+
+FP16 conversion uses ONNX Runtime with shape inference enabled so sensitive
+operators such as LayerNormalization retain matching FP32 inputs and parameters.
+The vision adapter exports explicit ONNX Attention (opset 23), avoiding an
+inaccurate TensorRT fusion of the primitive attention graph on the RTX A6000.
+Full ONNX type checking runs before assets are cached. Converter versions and
+exporter code are part of the cache identity, so incompatible older exports are
+refreshed automatically; compatible completed engines are reused.
+
+NVIDIA's image also bundles libraries such as HPC-X/UCX outside apt. Our
+`slam_runtime.py` adapter records their resolved paths and SHA-256 checksums
+instead of trying to install nonexistent Debian package names. The final SLAM
+runtime stage checks those exact files and reruns dependency resolution over
+the installed binaries. Missing libraries, changed bundled libraries, and
+unaccounted-for dependencies fail the image build. The audit is saved in
+`/opt/lidar_slam/share/integration/runtime-libraries.json`; the upstream collector
+and submodule files remain unchanged. This packaging check follows compilation,
+so fixing it preserves the cached SLAM build layer.
 
 ## Configuration
 
@@ -44,6 +64,7 @@ Bake variables can be supplied as environment variables:
 | `TORCH_VERSION` | `2.15.0` | PyTorch version, shared by Python exporter and C++ node |
 | `BUILD_JOBS` | `auto` | Compiler jobs per package; `auto` runs `nproc` inside the builder |
 | `SFM_BUILD_TESTING` | `OFF` | Opt into existing application tests during the image build; CI sets `ON` |
+| `SFM_WITH_TENSORRT` | `ON` | Build CUDA perception and install model tooling; CPU-only CI sets `OFF` |
 | `CUDA_RUNTIME_IMAGE` | Pinned NVIDIA runtime image | Runtime base override |
 | `CUDA_DEVEL_IMAGE` | Pinned NVIDIA development image | Builder base override |
 
@@ -52,18 +73,19 @@ configuration requiring build/runtime validation. An NVIDIA host driver and
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 are host prerequisites; they are not installed inside the image.
 
-Version selection was checked on 2026-12-05. CUDA 13.5 is available, while the
-verified stable PyTorch 2.15.0 Linux/Python 3.12 wheels use CUDA 13.4. The default
-therefore pairs the current 13.4 patch image with that stable wheel, keeping
-Python and LibTorch at the same version. The mapper uses C++20, required by the
+Version selection was checked on 2026-12-05. The selected NGC image pairs
+TensorRT 11.4.0.106 with CUDA 13.4.3. Stable PyTorch 2.15.0 Linux/Python 3.12
+wheels use the same CUDA 13.4 release family; Python and LibTorch retain that
+same wheel version. See [NVIDIA's container release notes](https://docs.nvidia.com/deeplearning/frameworks/container-release-notes/index.html).
+The mapper uses C++20, required by the
 current PyTorch headers. Sources:
 [NVIDIA CUDA archive](https://developer.nvidia.com/cuda-toolkit-archive),
 [published PyTorch wheels](https://download.pytorch.org/whl/cu134/torch/),
 [PyTorch C++ requirements](https://github.com/pytorch/pytorch/blob/v2.15.0/torch/csrc/api/include/torch/all.h).
 
-For full CUDA 13.4 support, use an R615 or newer NVIDIA driver. NVIDIA also
-documents CUDA 13.x minor compatibility on R580+ with limitations; this demo has
-not qualified that path. Check the intended GPU host before the demo handoff.
+Check the intended GPU host against the selected NGC/CUDA 13.4.3 driver requirements
+before the demo handoff; this integration has not qualified older-driver minor
+compatibility paths.
 See [NVIDIA's driver compatibility table](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-driver).
 The new GPU wheels support Turing (`sm_75`) and newer architectures; older GPUs
 need a different stack or CPU execution. See the
@@ -97,7 +119,7 @@ and CMake policy warnings in that log were not the build failure.
 For CPU CI with smaller Ubuntu bases:
 
 ```bash
-TORCH_FLAVOR=cpu CUDA_RUNTIME_IMAGE=ubuntu:24.04 CUDA_DEVEL_IMAGE=ubuntu:24.04 \
+SFM_WITH_TENSORRT=OFF TORCH_FLAVOR=cpu CUDA_RUNTIME_IMAGE=ubuntu:24.04 CUDA_DEVEL_IMAGE=ubuntu:24.04 \
   SFM_IMAGE=ros-sfm:ci ./run.sh build
 SFM_IMAGE=ros-sfm:ci ./run.sh smoke --cpu --no-build
 ```
@@ -134,8 +156,10 @@ Override network interfaces, peers or buffer settings without rebuilding:
 
 The override is mounted read-only at the same configuration path. Normal runs
 already use host networking. Co-located C++ components retain intra-process
-communication; DDS handles traffic to other processes. This does not enable
-Iceoryx shared memory, remove image/inference copies or guarantee real-time speed.
+communication; DDS handles traffic to other processes. The CUDA perception path
+also shares device buffers through a TypeAdapter, independently of DDS. CPU
+image/mapper boundaries still transfer data. This does not enable Iceoryx shared
+memory or guarantee real-time speed.
 
 Socket buffer requests remain subject to the host's kernel limits. The launcher
 does not change sysctls. Check the host with:
@@ -201,7 +225,7 @@ with the active profile's topics to the mapper output directory as `view.rviz`.
 TF remappings and simulation time also follow the profile and bag playback.
 The RGB cloud and path use reliable transient-local QoS; image displays use
 best-effort volatile QoS. TF shows frame axes and names with link arrows hidden.
-Sparse depth and semantic labels are disabled initially, and the Time panel is
+Sparse depth and the region overlay are disabled initially, and the Time panel is
 omitted. Saved **Follow platform** and **Map overview** views let you
 switch between tracking and a fixed world view.
 

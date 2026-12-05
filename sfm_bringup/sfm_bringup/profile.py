@@ -9,7 +9,9 @@ INPUTS = {'rgb': 'rgb/image', 'depth': 'depth/image',
           'camera_info': 'camera_info', 'odometry': 'odometry'}
 TF_TOPICS = {'tf': '/tf', 'tf_static': '/tf_static'}
 OUTPUTS = {'cloud': 'sfm/cloud', 'trajectory': 'sfm/trajectory',
-           'map_graph': 'sfm/MapGraph', 'save_map': 'sfm/save_map'}
+           'map_graph': 'sfm/MapGraph', 'save_map': 'sfm/save_map',
+           'labels': 'sfm/labels', 'overlay': 'sfm/overlay'}
+OUTPUTS['progress'] = 'sfm/progress'
 
 
 def _mapping(value, label):
@@ -44,7 +46,7 @@ def load_profile(path):
     if not isinstance(namespace, str) or not re.fullmatch(r'/?(?:[A-Za-z_][\w]*/?)*', namespace):
         raise ValueError('Invalid ROS node namespace')
     result['namespace'] = '/' + namespace.strip('/') if namespace.strip('/') else ''
-    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS}), ('outputs', OUTPUTS)]:
+    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS, 'alignment': 'depth/overlay'}), ('outputs', OUTPUTS)]:
         routes = _mapping(result.get(key, {}), key)
         _keys(routes, defaults, key)
         result[key] = {**defaults, **routes}
@@ -86,7 +88,7 @@ def load_profile(path):
     adapters = result.setdefault('adapters', [])
     if not isinstance(adapters, list):
         raise ValueError('adapters must be a list')
-    node_names = {'structure_from_motion', 'sfm_frames'}
+    node_names = {'structure_from_motion', 'sfm_frames', 'sam_clip'}
     for adapter in adapters:
         _mapping(adapter, 'adapter')
         _keys(adapter, ('package', 'plugin', 'name', 'parameters', 'remappings'), 'adapter')
@@ -156,10 +158,17 @@ def component_plan(profile, params_file=None, overrides=None, use_sim_time=False
                  parameters=frame_params, remappings=tf_remaps)]
     for adapter in profile['adapters']:
         plan.append({**adapter, 'parameters': {**adapter['parameters'], **common}})
+    mapper = mapper_parameters(profile, params_file, overrides)
+    if mapper.get('use_gpu_semantics', False):
+        if not mapper.get('semantic_bundle'):
+            raise ValueError('GPU semantics requires a prepared semantic_bundle')
+        plan.append(dict(package='sfm_perception', plugin='sfm_perception::SamClip', name='sam_clip',
+                         parameters={'bundle_path': mapper['semantic_bundle'], **common},
+                         remappings=[['rgb/image', profile['topics']['rgb']]]))
     remappings = [[source, profile['topics'][key]] for key, source in INPUTS.items()]
     remappings += tf_remaps
     remappings += [[source, profile['outputs'][key]] for key, source in OUTPUTS.items()]
     plan.append(dict(package='sfm', plugin='sfm::SemanticSfm', name='structure_from_motion',
-                     parameters={**mapper_parameters(profile, params_file, overrides), **common},
+                     parameters={**mapper, **common},
                      remappings=remappings))
     return [{**component, 'namespace': profile['namespace']} for component in plan]

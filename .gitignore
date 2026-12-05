@@ -1,0 +1,7 @@
+build/
+install/
+log/
+data/
+output/
+__pycache__/
+*.pyc

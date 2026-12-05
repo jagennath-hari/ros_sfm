@@ -1,0 +1,15 @@
+*
+!sfm/
+!sfm/**
+!docker/
+!docker/**
+sfm/**/__pycache__
+sfm/bag/
+docker/**/__pycache__
+docker/test/
+!sfm_frames/
+!sfm_frames/**
+!sfm_bringup/
+!sfm_bringup/**
+sfm_frames/**/__pycache__
+sfm_bringup/**/__pycache__

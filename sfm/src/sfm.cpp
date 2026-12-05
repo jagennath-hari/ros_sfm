@@ -1,208 +1,181 @@
-#include "sfm.h"
+#include "sfm/semantic_sfm.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <cv_bridge/cv_bridge.hpp>
+#include <tf2_eigen/tf2_eigen.hpp>
+#include <pcl_conversions/pcl_conversions.h>
+#include <pcl/io/pcd_io.h>
+#include <rclcpp_components/register_node_macro.hpp>
 
-//sfm constructor
-semanticSfm::semanticSfm(ros::NodeHandle *nh) : sync_(semanticSfm::sfmSyncPolicy_(2), this->rgbImage_, this->depthMap_, this->cameraIntrensics_, this->cameraExtrensics_), globalCloud(new pcl::PointCloud<pcl::PointXYZRGBL>)
-{
-    nh->getParam("/structure_from_motion/rgb_topic", this->rgb_topic_);
-    nh->getParam("/structure_from_motion/depth_topic", this->depth_topic_);
-    nh->getParam("/structure_from_motion/camera_topic", this->intrensics_topic_);
-    nh->getParam("/structure_from_motion/odom_topic", this->extrensics_topic_);
-    nh->getParam("/structure_from_motion/model_path", this->model_path_);
-    nh->getParam("/structure_from_motion/leaf_size", this->leaf_size_);
-    this->model = torch::jit::load(this->model_path_);
-    this->model.to(at::kCUDA);
-    this->sfmCloud_ = nh->advertise<sensor_msgs::PointCloud2>("sfm/cloud", 1);
-    this->sfmTrajectory_ = nh->advertise<nav_msgs::Path>("sfm/trajectory", 1);
-    this->sfmMapGraph_ = nh->advertise<sfm::MapGraph>("sfm/MapGraph", 1);
-    this->rgbImage_.subscribe(*nh, this->rgb_topic_, 2);
-    this->depthMap_.subscribe(*nh, this->depth_topic_, 2);
-    this->cameraIntrensics_.subscribe(*nh, this->intrensics_topic_, 2);
-    this->cameraExtrensics_.subscribe(*nh, this->extrensics_topic_, 2);
-    this->sync_.registerCallback(std::bind(&semanticSfm::sfmCallBack_, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
-}
-
-//sfm deconstructor
-semanticSfm::~semanticSfm()
-{
-}
-
-Eigen::Matrix4f semanticSfm::poseToTransform_(nav_msgs::Odometry pose)
-{
-    Eigen::Matrix3f rotation = Eigen::Quaternionf(pose.pose.pose.orientation.w, pose.pose.pose.orientation.x, pose.pose.pose.orientation.y, pose.pose.pose.orientation.z).toRotationMatrix();
-    Eigen::Matrix4f transformation;
-    transformation <<   rotation(0,0) , rotation(0,1) , rotation(0,2), pose.pose.pose.position.x,
-                        rotation(1,0) , rotation(1,1) , rotation(1,2), pose.pose.pose.position.y,
-                        rotation(2,0) , rotation(2,1) , rotation(2,2), pose.pose.pose.position.z,
-                        0      ,      0        ,       0      ,           1           ;
-
-    return transformation;
-}
-
-pcl::PointCloud<pcl::PointXYZRGBL>::Ptr semanticSfm::transformCloud_(const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr& localCloud, Eigen::Matrix4f transform)
-{
-    pcl::PointCloud<pcl::PointXYZRGBL>::Ptr output(new pcl::PointCloud<pcl::PointXYZRGBL>);
-    output->resize(localCloud->size());
-    pcl::transformPointCloud(*localCloud, *output, transform);
-    return output;
-}
-
-pcl::PointXYZ semanticSfm::projectDepthTo3D_(const cv::Mat depthMap, float w, float h, float cx, float cy, float fx, float fy)
-{
-    pcl::PointXYZ pt;
-    float depth = depthMap.at<float>(h, w);
-    if(depth > 0.0f)
-    {
-        // Fill in XYZ
-        pt.x = (w - cx) * depth / fx;
-        pt.y = (h - cy) * depth / fy;
-        pt.z = depth;
+namespace sfm {
+SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
+    : Node("structure_from_motion", options),
+      buffer_(get_clock()), listener_(buffer_, this, false) {
+    const auto rgb = declare_parameter<std::string>("rgb_topic", "rgb/image");
+    const auto depth = declare_parameter<std::string>("depth_topic", "depth/image");
+    const auto info = declare_parameter<std::string>("camera_topic", "camera_info");
+    const auto odom = declare_parameter<std::string>("odom_topic", "odometry");
+    const auto model = declare_parameter<std::string>("model_path", "");
+    const auto device = declare_parameter<std::string>("device", "cpu");
+    const double leaf = declare_parameter<double>("leaf_size", 0.1);
+    const int capacity = declare_parameter<int>("max_voxels", 1000000);
+    stride_ = declare_parameter<int>("pixel_stride", 4);
+    min_depth_ = declare_parameter<double>("min_depth", 0.1);
+    max_depth_ = declare_parameter<double>("max_depth", 30.0);
+    const int queue = declare_parameter<int>("sync_queue_size", 30);
+    const double slop = declare_parameter<double>("sync_slop", 0.05);
+    max_frames_ = declare_parameter<int>("max_frames", 100000);
+    output_dir_ = declare_parameter<std::string>("output_dir", "");
+    if (capacity < 1 || stride_ < 1 || queue < 1 || max_frames_ < 1 ||
+        !std::isfinite(slop) || slop <= 0 || !std::isfinite(min_depth_) ||
+        !std::isfinite(max_depth_) || min_depth_ < 0 || max_depth_ <= min_depth_) {
+      throw std::invalid_argument("Invalid map, depth, frame or synchronization parameters");
     }
-    else pt.x = pt.y = pt.z = std::numeric_limits<float>::quiet_NaN();
-
-    return pt;
-}
-
-geometry_msgs::PoseStamped semanticSfm::navToGeoStampMsg_(const nav_msgs::Odometry::ConstPtr& cameraExtrensics)
-{
-    geometry_msgs::PoseStamped currentOdom;
-    currentOdom.header = cameraExtrensics->header;
-    currentOdom.header.frame_id = "map";
-    currentOdom.pose = cameraExtrensics->pose.pose;
-    return currentOdom;
-}
-
-cv::Mat semanticSfm::forwardPass_(const cv::Mat rgbImage)
-{
-    cv::Mat img_float;
-    rgbImage.convertTo(img_float, CV_32FC3, 1.0f );
-    torch::Tensor x = torch::from_blob(img_float.data, {img_float.rows, img_float.cols, 3});
-    x = x.to(at::kFloat).div(255).unsqueeze(0);
-    x = x.permute({ 0, 3, 1, 2 });
-    std::vector<double> norm_mean = {0.486,0.456,0.406};
-    std::vector<double> norm_std = {0.229,0.224,0.225};
-    x = torch::data::transforms::Normalize<>(norm_mean, norm_std)(x);
-    std::vector<torch::jit::IValue> x2;
-    x2.push_back(x.cuda());
-    auto Output2 = this->model.forward(x2).toTensor();
-    auto output2_c = Output2.to(torch::kCPU);
-    auto m = torch::nn::Threshold(0.6, 0);
-    output2_c = m(output2_c);
-    auto b = torch::argmax(output2_c, 1)[0];
-    b = b.toType(torch::kFloat);
-
-    cv::Mat raw_segmentated = cv::Mat(cv::Size(b.size(1), b.size(0)), CV_32FC(1), b.data_ptr());
-    cv::Mat segmentated;
-    raw_segmentated.convertTo(segmentated, CV_8UC1);
-
-    return segmentated;
-}
-
-pcl::PointCloud<pcl::PointXYZRGBL>::Ptr semanticSfm::downsampleCloud_(const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr& inputCloud, const float leafSize)
-{
-    pcl::PointCloud<pcl::PointXYZRGBL>::Ptr output_filtered(new pcl::PointCloud<pcl::PointXYZRGBL>);
-    pcl::VoxelGrid<pcl::PointXYZRGBL> filter;
-	filter.setDownsampleAllData(true);
-    filter.setLeafSize(leafSize, leafSize, leafSize);
-    filter.setInputCloud(inputCloud);             
-    filter.filter(*output_filtered);
-
-    return output_filtered;
-}
-
-geometry_msgs::Pose semanticSfm::navToGeoMsg_(const nav_msgs::Odometry::ConstPtr& cameraExtrensics)
-{
-    geometry_msgs::Pose currentOdom = cameraExtrensics->pose.pose;
-    return currentOdom;
-}
-
-//main sfm function for point cloud generation
-void semanticSfm::sfmCallBack_(const sensor_msgs::Image::ConstPtr& rgb, const sensor_msgs::Image::ConstPtr& depthMap, const sensor_msgs::CameraInfo::ConstPtr& cameraIntrensics, const nav_msgs::Odometry::ConstPtr& cameraExtrensics)
-{
-    //Reading ros messages
-    cv_bridge::CvImagePtr rgb_ptr, depthMap_ptr;
-    try
-    {
-        rgb_ptr = cv_bridge::toCvCopy(rgb, sensor_msgs::image_encodings::BGR8);
-        depthMap_ptr = cv_bridge::toCvCopy(depthMap);
+    map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity);
+    if (!model.empty()) segmenter_ = std::make_unique<sfm::Segmentation>(model, device);
+    else RCLCPP_WARN(get_logger(), "No model_path: RGB geometry baseline; every label is 0 (unclassified)");
+    if (!output_dir_.empty()) {
+      // Refuse to overwrite an earlier run.
+      if (!std::filesystem::create_directories(output_dir_)) {
+        throw std::runtime_error("output_dir already exists; choose a fresh run directory");
+      }
     }
-    catch(cv_bridge::Exception& e)
-    {
-        ROS_ERROR("cv_bridge exception: %s", e.what());
-        return;
+    const auto output_qos = rclcpp::QoS(1).reliable().transient_local();
+    cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("sfm/cloud", output_qos);
+    path_pub_ = create_publisher<nav_msgs::msg::Path>("sfm/trajectory", output_qos);
+    graph_pub_ = create_publisher<sfm::msg::MapGraph>("sfm/MapGraph", output_qos);
+    info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(info, rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) { info_ = msg; });
+    rgb_sub_.subscribe(this, rgb, rmw_qos_profile_sensor_data);
+    depth_sub_.subscribe(this, depth, rmw_qos_profile_sensor_data);
+    odom_sub_.subscribe(this, odom, rmw_qos_profile_sensor_data);
+    sync_ = std::make_shared<message_filters::Synchronizer<Policy>>(Policy(queue), rgb_sub_, depth_sub_, odom_sub_);
+    sync_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(slop));
+    sync_->registerCallback(std::bind(&SemanticSfm::process, this,
+      std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+    save_service_ = create_service<std_srvs::srv::Trigger>("sfm/save_map",
+      [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+             std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+        response->success = save();
+        response->message = response->success ? "Map exported" : "Map export failed";
+      });
+    RCLCPP_INFO(get_logger(), "Waiting for RGB, registered depth, CameraInfo, odometry and calibrated TF");
+  }
+
+SemanticSfm::~SemanticSfm() { save(); }
+
+bool SemanticSfm::save() {
+    if (output_dir_.empty() || last_saved_frames_ == processed_) return true;
+    try {
+      if (processed_ == 0) throw std::runtime_error("No valid frames processed; no map to export");
+      if (pcl::io::savePCDFileBinary(output_dir_ + "/map.pcd", map_->cloud()) != 0) {
+        throw std::runtime_error("PCD export failed");
+      }
+      std::ofstream trajectory(output_dir_ + "/trajectory.tum");
+      trajectory << std::fixed << std::setprecision(9);
+      for (const auto &p : path_.poses) {
+        const auto &t = p.pose.position;
+        const auto &q = p.pose.orientation;
+        trajectory << rclcpp::Time(p.header.stamp).seconds() << ' '
+          << t.x << ' ' << t.y << ' ' << t.z << ' '
+          << q.x << ' ' << q.y << ' ' << q.z << ' ' << q.w << '\n';
+      }
+      trajectory.close();
+      if (!trajectory) throw std::runtime_error("Trajectory export failed");
+      std::ofstream report(output_dir_ + "/run.json");
+      report << "{\n  \"processed_frames\": " << processed_
+        << ",\n  \"rejected_frames\": " << rejected_
+        << ",\n  \"map_points\": " << map_->cloud().size()
+        << ",\n  \"voxel_capacity_reached\": " << (map_->saturated() ? "true" : "false")
+        << ",\n  \"intra_process_enabled\": " << (get_node_options().use_intra_process_comms() ? "true" : "false")
+        << ",\n  \"segmentation_enabled\": " << (segmenter_ ? "true" : "false") << "\n}\n";
+      report.close();
+      if (!report) throw std::runtime_error("Report export failed");
+      last_saved_frames_ = processed_;
+      RCLCPP_INFO(get_logger(), "Saved map, camera trajectory and run counts to %s", output_dir_.c_str());
+      return true;
+    } catch (const std::exception &e) {
+      RCLCPP_ERROR(get_logger(), "Export failed: %s", e.what());
+      return false;
     }
-    //Image, depth Map and segmentation
-    cv::Mat rgbImage = rgb_ptr->image;
-    cv::Mat depth = depthMap_ptr->image;
-    cv::Mat segmenation = this->forwardPass_(rgbImage);
-    
-    //declaring point clouds
-    pcl::PointCloud<pcl::PointXYZRGBL>::Ptr localCloud(new pcl::PointCloud<pcl::PointXYZRGBL>);
+  }
 
-    //In camera frame (local cloud)
-    int decimation = 4;
-    localCloud->height = rgbImage.rows/decimation;
-    localCloud->width  = rgbImage.cols/decimation;
-    localCloud->is_dense = false;
-    localCloud->resize(localCloud->height * localCloud->width);	
-
-    //Perform threading to speed up	(lock_guard + mutex + thread) (four - eight threads running from each section of image)
-    for(int h = 0; h < rgbImage.rows && h/decimation < (int)localCloud->height ; h+=decimation)
-    {
-        for(int w = 0; w < rgbImage.cols && w/decimation < (int)localCloud->width ; w+=decimation)
-        {
-            pcl::PointXYZRGBL & pt = localCloud->at((h/decimation)*localCloud->width + (w/decimation));
-            pt.r = rgbImage.at<cv::Vec3b>(h, w)[2];
-            pt.g = rgbImage.at<cv::Vec3b>(h, w)[1];
-            pt.b = rgbImage.at<cv::Vec3b>(h, w)[0];
-            pt.label = segmenation.at<uchar>(h, w);
-            pcl::PointXYZ ptXYZ = this->projectDepthTo3D_(depth, w, h, cameraIntrensics->K[2], cameraIntrensics->K[5], cameraIntrensics->K[0], cameraIntrensics->K[4]);
-            if(pcl::isFinite(ptXYZ) && ptXYZ.z >= 0.0f && ptXYZ.z <= 4.0f) 
-            {
-                pt.x =  ptXYZ.z;
-                pt.y = -ptXYZ.x;
-                pt.z = -ptXYZ.y;
-            }
-            else pt.x = pt.y = pt.z = std::numeric_limits<float>::quiet_NaN();
-        }
+void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSharedPtr &depth,
+               const Odom::ConstSharedPtr &odom) {
+    try {
+      if (processed_ >= max_frames_) throw std::runtime_error("max_frames reached; stop playback and export");
+      if (!info_) throw std::runtime_error("Waiting for CameraInfo");
+      if (rgb->header.frame_id.empty() || odom->child_frame_id.empty() || odom->header.frame_id.empty()) {
+        throw std::runtime_error("RGB and odometry must name their coordinate frames");
+      }
+      if (depth->header.frame_id != rgb->header.frame_id || info_->header.frame_id != rgb->header.frame_id ||
+          info_->width != rgb->width || info_->height != rgb->height) {
+        throw std::runtime_error("Depth and CameraInfo must be registered to the RGB optical frame and dimensions");
+      }
+      if (!path_.header.frame_id.empty() && path_.header.frame_id != odom->header.frame_id) {
+        throw std::runtime_error("Odometry world frame changed during a run");
+      }
+      if (!path_.poses.empty() && rclcpp::Time(rgb->header.stamp) <= rclcpp::Time(path_.poses.back().header.stamp)) {
+        throw std::runtime_error("Non-increasing RGB timestamp; restart mapper for bag replay");
+      }
+      if (depth->encoding != "32FC1" && depth->encoding != "16UC1") {
+        throw std::runtime_error("Depth encoding must be 32FC1 or 16UC1");
+      }
+      const auto &o = odom->pose.pose;
+      Eigen::Quaterniond q(o.orientation.w, o.orientation.x, o.orientation.y, o.orientation.z);
+      Eigen::Vector3d t(o.position.x, o.position.y, o.position.z);
+      if (!q.coeffs().allFinite() || q.norm() < 1e-8 || !t.allFinite()) {
+        throw std::runtime_error("Invalid odometry pose");
+      }
+      Eigen::Isometry3d world_from_body = Eigen::Isometry3d::Identity();
+      world_from_body.linear() = q.normalized().toRotationMatrix();
+      world_from_body.translation() = t;
+      Eigen::Isometry3d body_from_camera = Eigen::Isometry3d::Identity();
+      if (odom->child_frame_id != rgb->header.frame_id) {
+        body_from_camera = tf2::transformToEigen(buffer_.lookupTransform(
+          odom->child_frame_id, rgb->header.frame_id, rclcpp::Time(rgb->header.stamp)));
+      }
+      const Eigen::Isometry3d pose = world_from_body * body_from_camera;
+      auto color = cv_bridge::toCvShare(rgb, "bgr8");
+      auto depth_cv = cv_bridge::toCvShare(depth);
+      cv::Mat labels = segmenter_ ? segmenter_->predict(color->image) :
+        cv::Mat::zeros(color->image.size(), CV_8UC1);
+      // Rectified pinhole images are required. P includes rectified focal lengths/principal point.
+      const auto &p = info_->p;
+      auto local = sfm::project(color->image, depth_cv->image, labels,
+        p[0], p[5], p[2], p[6], stride_, min_depth_, max_depth_, pose);
+      if (local.empty()) throw std::runtime_error("No valid depth samples in frame");
+      map_->insert(local);
+      auto cloud = std::make_unique<sensor_msgs::msg::PointCloud2>();
+      pcl::toROSMsg(map_->cloud(), *cloud);
+      cloud->header = rgb->header;
+      cloud->header.frame_id = odom->header.frame_id;
+      geometry_msgs::msg::PoseStamped camera_pose;
+      camera_pose.header = cloud->header;
+      camera_pose.pose.position.x = pose.translation().x();
+      camera_pose.pose.position.y = pose.translation().y();
+      camera_pose.pose.position.z = pose.translation().z();
+      Eigen::Quaterniond cq(pose.linear());
+      camera_pose.pose.orientation.x = cq.x(); camera_pose.pose.orientation.y = cq.y();
+      camera_pose.pose.orientation.z = cq.z(); camera_pose.pose.orientation.w = cq.w();
+      path_.header = camera_pose.header;
+      path_.poses.push_back(camera_pose);
+      path_pub_->publish(path_);
+      graph_.header = camera_pose.header;
+      graph_.map_to_odom.rotation.w = 1.0;
+      graph_.poses_id.push_back(static_cast<int32_t>(processed_));
+      graph_.poses.push_back(camera_pose.pose);
+      graph_pub_->publish(graph_);
+      cloud_pub_->publish(std::move(cloud));
+      ++processed_;
+      if (map_->saturated()) RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Voxel capacity reached; new spatial cells are being omitted");
+    } catch (const std::exception &e) {
+      ++rejected_;
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Frame rejected: %s", e.what());
     }
+  }
+}  // namespace sfm
 
-    //Removing NaNs from local cloud
-    std::vector<int> index;
-    pcl::removeNaNFromPointCloud(*localCloud, *localCloud, index);
-
-    //Adding to global cloud using camera extrensics
-    *(this->globalCloud) = *(this->globalCloud) + *(this->downsampleCloud_(this->transformCloud_(localCloud, this->poseToTransform_(*cameraExtrensics)), this->leaf_size_));
-
-    //ROS messages
-    sensor_msgs::PointCloud2 finalCloud;
-    pcl::toROSMsg(*(this->globalCloud), finalCloud);
-    finalCloud.header = rgb->header;
-    finalCloud.header.frame_id = "map";
-    this->sfmCloud_.publish(finalCloud);
-    static nav_msgs::Path trajectory;
-    trajectory.header = rgb->header;
-    trajectory.header.frame_id = "map";
-    trajectory.poses.push_back(this->navToGeoStampMsg_(cameraExtrensics));
-    this->sfmTrajectory_.publish(trajectory);
-
-    //MapGraph custom Msg
-    static sfm::MapGraph mapGraphMsg;
-    mapGraphMsg.header = rgb->header;
-    mapGraphMsg.header.frame_id = "map";
-    mapGraphMsg.poses.push_back(this->navToGeoMsg_(cameraExtrensics));
-    mapGraphMsg.posesId.push_back(mapGraphMsg.poses.size() - 1);
-    this->sfmMapGraph_.publish(mapGraphMsg);
-}
-
-
-//main
-int main(int argc, char** argv)
-{
-	ros::init(argc, argv, "sfm");
-	ros::NodeHandle nh;
-	semanticSfm* semanticSfm_ = new semanticSfm(&nh);
-	ros::MultiThreadedSpinner spinner(12);
-    spinner.spin();
-
-	return 0;
-}
+RCLCPP_COMPONENTS_REGISTER_NODE(sfm::SemanticSfm)

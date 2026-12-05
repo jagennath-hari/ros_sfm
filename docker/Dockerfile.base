@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04@sha256:ac55d124da4882b497f732d8dfd9a702d5447a5f29d08d56da6f64f0a1eb34bc
+ARG CUDA_DEVEL_IMAGE=nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04@sha256:24c8e3581ea6330038b0d374920721983312627f8adbfcf390bdb4b399d280ed
+
+FROM ${CUDA_RUNTIME_IMAGE} AS runtime
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-venv libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+ARG TORCH_FLAVOR=cu128
+ARG TORCH_VERSION=2.7.1
+RUN python3 -m venv --system-site-packages /opt/torch-env \
+    && /opt/torch-env/bin/pip install --no-cache-dir \
+      --index-url https://download.pytorch.org/whl/${TORCH_FLAVOR} \
+      "torch==${TORCH_VERSION}+${TORCH_FLAVOR}" \
+    && /opt/torch-env/bin/python -c 'import torch; assert torch.compiled_with_cxx11_abi()'
+ENV PATH=/opt/torch-env/bin:$PATH
+ENV CMAKE_PREFIX_PATH=/opt/torch-env/lib/python3.12/site-packages/torch
+
+FROM ${CUDA_DEVEL_IMAGE} AS devel
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-venv libgomp1 build-essential cmake \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime /opt/torch-env /opt/torch-env
+ENV PATH=/opt/torch-env/bin:$PATH
+ENV CMAKE_PREFIX_PATH=/opt/torch-env/lib/python3.12/site-packages/torch
+# Compilation also works on builders without an attached GPU. This does not
+# restrict the architectures already compiled into the PyTorch wheel.
+ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"
+ENV CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2

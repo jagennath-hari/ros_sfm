@@ -1,8 +1,31 @@
 #!/usr/bin/env bash
 # Sourced by run.sh. Downloads only the selected public recording and calibration.
+sfm_dataset_catalog="$(dirname -- "${BASH_SOURCE[0]}")/../sfm_bringup/sfm_bringup/rtk_sequences.tsv"
+
+rtk_dataset_row() {
+  local row trial identifier rest
+  while IFS= read -r row; do
+    [[ "$row" == \#* || -z "$row" ]] && continue
+    IFS=$'\t' read -r trial identifier rest <<< "$row"
+    if [[ "$1" == "$trial" || "$1" == "$identifier" ]]; then printf '%s\n' "$row"; return; fi
+  done < "$sfm_dataset_catalog"
+  return 2
+}
+
+list_rtk_datasets() {
+  local trial identifier sequence title duration bytes rest
+  printf '%-8s %-26s %-22s %-9s %s\n' 'Trial' 'Dataset' 'Recording' 'Bag time' 'Download (bytes)'
+  while IFS=$'\t' read -r trial identifier sequence title duration bytes rest; do
+    [[ "$trial" == \#* || -z "$trial" ]] && continue
+    printf '%-8s %-26s %-22s %-9s %s\n' "$trial" "$identifier" "$title" "$duration" "$bytes"
+  done < "$sfm_dataset_catalog"
+}
+
 download_rtk_slam() (
   set -euo pipefail
-  local destination="$1"
+  local destination="$2" row trial identifier sequence title duration bag_bytes bag_sha metadata_bytes metadata_sha
+  row="$(rtk_dataset_row "$1")" || { echo "Unknown dataset: $1" >&2; exit 2; }
+  IFS=$'\t' read -r trial identifier sequence title duration bag_bytes bag_sha metadata_bytes metadata_sha <<< "$row"
   command -v curl >/dev/null || { echo 'curl is required for dataset downloads' >&2; exit 2; }
   command -v flock >/dev/null || { echo 'flock (util-linux) is required' >&2; exit 2; }
   mkdir -p -- "$destination/bag"
@@ -40,12 +63,10 @@ download_rtk_slam() (
     [[ $(sha256sum -- "$partial" | cut -d ' ' -f 1) == "$expected_sha" ]] || { echo "Checksum mismatch: $partial" >&2; exit 1; }
     mv -f -- "$partial" "$target"
   }
-  fetch "$dataset_url/ros2/construction_seq2/construction_seq2.db3?download=true" \
-    "$destination/bag/construction_seq2.db3" 10656112640 \
-    9e808703a57d7be6afa6a37abb8f5d65c6566f71f4864cd4c24cb01f6ab82af5
-  fetch "$dataset_url/ros2/construction_seq2/metadata.yaml?download=true" \
-    "$destination/bag/metadata.yaml" 1930 \
-    2cc6cb1e4a53b2d1c371499e489582b88737b1dbce79f01df4b6c811e43db8ff
+  fetch "$dataset_url/ros2/$sequence/$sequence.db3?download=true" \
+    "$destination/bag/$sequence.db3" "$bag_bytes" "$bag_sha"
+  fetch "$dataset_url/ros2/$sequence/metadata.yaml?download=true" \
+    "$destination/bag/metadata.yaml" "$metadata_bytes" "$metadata_sha"
   fetch "https://raw.githubusercontent.com/Willyzw/rtk-slam-eval/$calibration_revision/calib/calib.yaml" \
     "$destination/calib.yaml" 1088 \
     5122c12b6fff44cf6ebea2e41f9ad80e1d24b342dce3e6966e69f8ebf63bb9c7
@@ -55,7 +76,7 @@ University of Stuttgart. License: CC BY 4.0.
 https://huggingface.co/datasets/Willyzw/rtk-slam-dataset
 Dataset revision: $dataset_revision
 Calibration: https://github.com/Willyzw/rtk-slam-eval/tree/$calibration_revision
-Sequence: Construction Hall 2. Recording size: 10,656,112,640 bytes.
+Sequence: $title ($sequence). Recording size: $bag_bytes bytes.
 Released camera timestamps already include the camera/IMU timing correction.
 ATTRIBUTION
 )

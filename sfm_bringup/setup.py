@@ -2,6 +2,7 @@ from glob import glob
 from setuptools import find_packages, setup
 
 setup(name='sfm_bringup', version='0.1.0', packages=find_packages(),
+      package_data={'sfm_bringup': ['rtk_sequences.tsv']},
       data_files=[('share/ament_index/resource_index/packages', ['resource/sfm_bringup']),
                   ('share/sfm_bringup', ['package.xml']),
                   ('share/sfm_bringup/launch', glob('launch/*.launch.py')),

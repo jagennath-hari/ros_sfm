@@ -34,6 +34,25 @@ published calibration if absent, verifies SHA-256 checksums, initializes pinned
 Git submodules, builds the Docker stages, and starts bag playback after every
 component loads. Interrupted downloads resume; verified files and Docker build
 layers are reused. Use `--data-dir /path/to/cache` to choose the dataset disk.
+
+Choose another recording with a trial name:
+
+| Command | Recording | Download |
+| --- | --- | ---: |
+| `./run.sh trial1` | Construction Hall 2 (current default) | 10.7 GB |
+| `./run.sh trial2` | Construction Hall 1 | 13.2 GB |
+| `./run.sh trial3` | Stadtgarten 2, outdoor park and underpass | 16.8 GB |
+| `./run.sh trial4` | Stadtgarten 1, longer outdoor route | 30.3 GB |
+
+These are four sequences from the same public benchmark and calibrated sensor
+rig. `./run.sh list-datasets` lists their canonical dataset names, bag durations
+and exact download sizes. Only the selected sequence downloads into its own
+`data/<dataset-name>` cache. Docker layers and GPU engines are shared across trials;
+`./run.sh trial3 --no-build` skips building after the image has been updated once.
+RViz2 opens automatically on a local desktop. Each run gets a fresh
+`output/run-trialN-<timestamp>-<pid>` directory with its sequence recorded in
+`profile.yaml` and `pipeline.json`. See [dataset details](docs/dataset-selection.md)
+for validation status and a comparison procedure.
 Allow additional disk space for Docker images, build cache and output maps.
 
 On a Linux X11/XWayland desktop, RViz2 opens automatically when the first map
@@ -254,7 +273,8 @@ The graph's `map_to_odom` is identity because cloud and poses use the same world
 
 ## Dataset and LiDAR SLAM integration
 
-The default dataset is **RTK-SLAM Construction Hall Sequence 2**. See
+The default dataset (`trial1`) is **RTK-SLAM Construction Hall Sequence 2**. The
+other three RTK-SLAM recordings are available as `trial2` through `trial4`. See
 [dataset sources, calibration and limitations](docs/dataset-selection.md).
 [Ryohei's `lidar_slam`](https://github.com/rsasaki0109/lidar_slam) is a Git
 submodule at `external/lidar_slam`, pinned to `3175cbddcad86cf5fd68dc8d6c7b5415620eaf53`.

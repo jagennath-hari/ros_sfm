@@ -31,6 +31,7 @@ def stop(process):
 
 
 def main():
+    from sfm_bringup.datasets import RTK_DATASETS, rtk_dataset
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bag')
     parser.add_argument('--params')
@@ -40,7 +41,7 @@ def main():
     parser.add_argument('--depth-source',choices=('auto','input','depthpro2'),default='auto')
     parser.add_argument('--depth-config',default='/opt/sfm-models/depth.yaml')
     parser.add_argument('--semantic-config', default='/opt/sfm-models/automatic.yaml')
-    parser.add_argument('--dataset', choices=('rtk-slam-construction2',))
+    parser.add_argument('--dataset', choices=tuple(RTK_DATASETS))
     parser.add_argument('--calibration')
     parser.add_argument('--viz', action='store_true', help='Open RViz2 when the first map is available')
     parser.add_argument('--output', required=True)
@@ -95,11 +96,12 @@ def main():
         root = Path(args.output)
         (root/'lidar_slam').mkdir(parents=True)
         profile_path = root/'profile.yaml'
-        profile_path.write_text(yaml.safe_dump(build_profile(args.calibration, root,dense_depth=bool(depth_bundle)), sort_keys=False))
+        profile_path.write_text(yaml.safe_dump(build_profile(args.calibration, root,dense_depth=bool(depth_bundle),dataset=args.dataset), sort_keys=False))
         bag_view, playback = playback_view(args.bag)
         args.bag = str(bag_view)
         semantic_output = root/'semantic_map'
         print('Live pipeline: RKO-LIO + graph SLAM + RGB-D projection + semantic mapping', flush=True)
+        print('Recording: '+rtk_dataset(args.dataset)['title'],flush=True)
         print('Optimized poses rebuild RGB/semantic geometry and region associations from cached observations.', flush=True)
     else:
         semantic_output = Path(args.output)
@@ -435,6 +437,7 @@ def main():
         semantic_report=json.loads((root/'semantic_map'/'run.json').read_text())
         (root/'pipeline.json').write_text(json.dumps({
             'dataset': args.dataset, 'lidar_slam_revision': revision, 'playback_rate': args.rate,
+            'trial': rtk_dataset(args.dataset)['trial'], 'sequence': rtk_dataset(args.dataset)['sequence'],
             'rmw_implementation': rmw_implementation,
             'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
             'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',

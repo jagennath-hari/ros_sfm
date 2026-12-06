@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$repo_dir/scripts/download_dataset.sh"
 usage() {
   cat <<'HELP'
 Usage: ./run.sh [run|build|smoke|shell|prepare-models] [options] [-- command ...]
+       ./run.sh <trial1|trial2|trial3|trial4> [options]
+       ./run.sh list-datasets
 
-Download/cache Construction Hall 2, initialize pinned submodules, build the
+Download/cache the selected recording, initialize pinned submodules, build the
 CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
   --dataset NAME    Demo dataset (default: rtk-slam-construction2)
-  --data-dir PATH   Dataset cache (default: data/rtk-slam-construction2)
+  --data-dir PATH   Dataset cache (default: data/<dataset-name>)
+  --list-datasets   List trial names, recordings, durations and download sizes
   --external        Wait for external registered RGB-D/poses; skip dataset download
   --viz             Require and open RViz2 (automatic on a local X11/XWayland desktop)
   --headless        Disable automatic RViz2 startup
@@ -24,13 +28,16 @@ CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
   --profile PATH    Dataset topic/TF/component profile YAML (read-only)
   --params PATH     Optional mapper ROS 2 parameter YAML (read-only)
   --dds-config PATH Optional Cyclone DDS XML override (read-only)
-  --output PATH     Fresh run directory (default: output/run-<timestamp>-<pid>)
+  --output PATH     Fresh run directory (default under output/, labeled by trial/time)
   --rate NUMBER     Bag playback rate (default: 1.0)
   --dry-run         Print commands without Docker calls or directory creation
   -h, --help        Show help
 
 Examples:
   ./run.sh                         # download, build, run live and open RViz2 on desktop
+  ./run.sh trial2                   # Construction Hall 1; download only this recording
+  ./run.sh trial3 --no-build        # Stadtgarten 2; reuse image and model engines
+  ./run.sh trial4 --rate 0.5        # Stadtgarten 1; longer outdoor route
   ./run.sh --headless              # run without a visualization window
   ./run.sh --cpu                   # same pipeline without GPU inference
   ./run.sh build
@@ -70,7 +77,8 @@ model_cache="$repo_dir/models/cache"
 baseline=false
 rate=1.0
 dataset=
-data_dir="$repo_dir/data/rtk-slam-construction2"
+trial=
+data_dir=
 external=false
 visualization=auto
 open_rviz=false
@@ -79,12 +87,17 @@ display_auth_temp=
 image="${SFM_IMAGE:-ros-sfm:jazzy-cuda}"
 custom=()
 if [[ $# -gt 0 ]]; then
-  case "$1" in run|build|smoke|shell|prepare-models) action="$1"; shift ;; esac
+  case "$1" in
+    run|build|smoke|shell|prepare-models) action="$1"; shift ;;
+    trial[1-4]) dataset="$1"; shift ;;
+    list-datasets) list_rtk_datasets; exit 0 ;;
+  esac
 fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --cpu) device=cpu; shift ;;
-    --dataset) need_value "$@"; dataset="$2"; shift 2 ;;
+    --dataset) need_value "$@"; [[ -z "$dataset" ]] || fail 'Select a trial or --dataset only once'; dataset="$2"; shift 2 ;;
+    --list-datasets) list_rtk_datasets; exit 0 ;;
     --data-dir) need_value "$@"; data_dir="$2"; shift 2 ;;
     --external) external=true; shift ;;
     --viz) visualization=on; shift ;;
@@ -132,9 +145,6 @@ fi
 if [[ "$action" == build && -n "$dds_config_path" ]]; then
   fail '--dds-config configures runtime; use run, smoke or shell mode'
 fi
-if [[ -n "$dataset" && "$dataset" != rtk-slam-construction2 ]]; then
-  fail 'Supported dataset: rtk-slam-construction2'
-fi
 if [[ "$external" == true && -n "$dataset" ]]; then fail '--external cannot be combined with --dataset'; fi
 if [[ "$action" == run && ${#custom[@]} -eq 0 && "$external" == false && -z "$bag_path$profile_path" ]]; then
   dataset="${dataset:-rtk-slam-construction2}"
@@ -142,6 +152,11 @@ fi
 if [[ -n "$dataset" && ( -n "$bag_path$profile_path" || "$action" != run || ${#custom[@]} -gt 0 ) ]]; then
   fail '--dataset cannot be combined with an explicit bag/profile, custom command, or another mode'
 fi
+if [[ -n "$dataset" ]]; then
+  dataset_row="$(rtk_dataset_row "$dataset")" || fail "Unknown trial or dataset: $dataset (see list-datasets)"
+  IFS=$'\t' read -r trial dataset sequence dataset_title dataset_duration dataset_bytes rest <<< "$dataset_row"
+fi
+data_dir="${data_dir:-$repo_dir/data/${dataset:-rtk-slam-construction2}}"
 if [[ "$visualization" == on && ( "$action" != run || ${#custom[@]} -gt 0 ) ]]; then
   fail '--viz requires a normal run, without a custom command'
 fi
@@ -193,7 +208,7 @@ if [[ -n "$dds_config_path" ]]; then
   dds_config_path="$(realpath -e -- "$dds_config_path")"
 fi
 if [[ -z "$output_path" ]]; then
-  output_path="$repo_dir/output/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  output_path="$repo_dir/output/run-${trial:+$trial-}$(date -u +%Y%m%dT%H%M%SZ)-$$"
 fi
 output_path="$(realpath -m -- "$output_path")"
 if [[ "$action" == run && ${#custom[@]} -eq 0 ]]; then
@@ -209,10 +224,10 @@ if [[ "$dry_run" == false ]]; then
 fi
 if [[ -n "$dataset" ]]; then
   if [[ "$dry_run" == true ]]; then
-    printf 'Download or verify Construction Hall 2 (10.7 GB) and calibration in %q\n' "$data_dir"
+    printf 'Download or verify %s (%s bytes) and calibration in %q\n' "$dataset_title" "$dataset_bytes" "$data_dir"
   else
-    source "$repo_dir/scripts/download_dataset.sh"
-    download_rtk_slam "$data_dir"
+    printf 'Selected %s: %s (%s; %s bytes).\n' "$trial" "$dataset_title" "$dataset_duration" "$dataset_bytes"
+    download_rtk_slam "$dataset" "$data_dir"
   fi
 fi
 if [[ "$build" == true ]]; then

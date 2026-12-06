@@ -115,7 +115,7 @@ If the original data are distorted, unregistered, in different units or use a
 custom LiDAR message, an adapter must perform the real conversion. Renaming a
 message's frame ID is not calibration, rectification or depth registration.
 
-For RTK-SLAM Construction Hall 2, bringup generates the rig profile from the
+For all four RTK-SLAM trials, bringup generates the rig profile from the
 publisher's calibration. It supplies `imu_link -> lidar_link` and
 `imu_link -> camera_optical`; RKO-LIO owns `odom -> imu_link`, and graph SLAM owns
 `map -> odom`. See `dataset-selection.md` for calibration direction and timing.
@@ -153,9 +153,10 @@ z-buffers camera-axis Z into a sparse `32FC1` depth image. RGB, depth, CameraInf
 and interpolated body odometry share that timestamp. Invalid pixels remain zero.
 
 `playback_topics` optionally restricts bag playback to supported streams.
-`finish_services` lists export services to call after the mapper export, with
+`finish_services` lists services to call before the mapper export, with
 `name`, `type` (`std_srvs/srv/Empty` or `std_srvs/srv/Trigger`) and `timeout` in
-seconds. These are supervisor lifecycle settings; the native ROS launch entry
+seconds. This allows SLAM to finish optimization before the mapper accepts its
+final poses and saves a consistent map. These are supervisor lifecycle settings; the native ROS launch entry
 point only loads components. For `Empty` services the supervisor cannot infer
 success from the response; the default demo additionally checks exported files.
 

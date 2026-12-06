@@ -1,9 +1,10 @@
-"""Published Construction Hall 2 calibration and live component wiring."""
+"""Published RTK-SLAM rig calibration and live component wiring."""
 from pathlib import Path
 import math
 import tempfile
 import numpy as np
 import yaml
+from sfm_bringup.datasets import rtk_dataset
 
 DATASET_REVISION = '87619d2da3f345109b9a2b0d3a192a8596b4d2d3'
 CALIBRATION_REVISION = 'f2921a58caf5a87c1f4f73b48c6f2a5e35f92924'
@@ -38,7 +39,8 @@ def _edge(name, parent, child, transform):
             'translation': transform[:3,3].tolist(), 'quaternion': _quaternion(transform[:3,:3])}
 
 
-def build_profile(calibration_path, output_root, dense_depth=False):
+def build_profile(calibration_path, output_root, dense_depth=False, dataset='rtk-slam-construction2'):
+    recording = rtk_dataset(dataset)
     calibration = yaml.safe_load(Path(calibration_path).read_text())
     camera = calibration['cam0']
     if camera['camera_model'] != 'pinhole' or camera['distortion_model'] != 'radtan':
@@ -69,9 +71,9 @@ def build_profile(calibration_path, output_root, dense_depth=False):
            'imu_acceleration_unit': 'auto', 'initialization_phase': True,
            'deskew': True, 'voxel_size': 0.5, 'min_range': 1., 'max_range': 100.,
            'double_downsample': False, 'dump_results': True,
-           'results_dir': str(slam_output), 'run_name': 'construction_seq2'}
+           'results_dir': str(slam_output), 'run_name': recording['sequence']}
     return {
-        'schema_version': 1, 'name': 'rtk_slam_construction_seq2_live',
+        'schema_version': 1, 'name': f"rtk_slam_{recording['sequence']}_live",
         'topics': {'rgb': '/sfm/input/rgb', 'depth': '/sfm/input/depth',
                    'camera_info': '/sfm/input/camera_info', 'odometry': '/sfm/input/odometry',
                    'alignment': '/sfm/input/alignment', 'optimized_path': '/modified_path',

@@ -53,11 +53,11 @@ and agreement. They are geometric/feature groups, not guaranteed object instance
 no object names are invented. `near` edges record repeated spatial adjacency.
 They do not assert support, containment or functional relations.
 
-Merging requires repeated adjacency, compatible surface normals, feature cosine
->=0.92, and co-assignment to the same mask on three further separated keyframes.
-Embedding similarity alone never merges separate objects. The older persistent ID
-survives. Maintenance removes unused features, compacts the feature table and
-repairs voxel references.
+Surface nodes retain their identities when an instance mask covers several of
+them. Their compatible features update together, but voxels keep their existing
+surface assignment. Irreversible mask-driven surface merges are retired; the
+object layer below supplies shared identity and color. Maintenance removes unused
+features, compacts their table and repairs voxel references.
 
 | Field | Meaning |
 |---|---|
@@ -111,3 +111,53 @@ Existing voxel/feature capacities and association settings still apply. Expect
 fewer points during warm-up and unknown/gray regions until the camera supplies
 independent support. Full-sequence quality and tuning require inspection on the
 target dataset. These gates cannot correct bad calibration or trajectories.
+
+## Reconciled object layer
+
+Surface regions retain their `region_id` and individual feature rows. A separate
+`object_id` groups supported regions without welding their geometry or requiring
+their surface normals to agree. This allows, for example, two touching faces of
+an object to share an identity and map color.
+
+A grouping candidate needs repeated 3D adjacency, compatible embeddings and
+co-assignment to the same accepted SAM mask from separated camera positions.
+Similarity or proximity alone does not create an object link. A surface must have a dominant mask assignment (at least 1.5 times the
+runner-up support). Ambiguous or missing masks provide no negative evidence and
+do not overwrite a persistent feature prototype. When both regions consistently
+match distinct masks, separated views accumulate bounded evidence against the
+link. Sufficient contradictions deactivate it and allow the group to split.
+Region geometry and feature history remain intact, so a grouping can be
+reconsidered rather than becoming an irreversible union.
+
+Maintenance rebuilds connected groups from the supported links, checking current
+geometry, component feature similarity and a compactness bound. The defaults are
+`object_confirmation_views: 3`, `object_association_cosine: 0.88` and
+`object_max_extent: 3.0` metres (combined bounding-box diagonal). The spatial gap
+is bounded by 1.75 voxel widths; evidence links share the `max_scene_edges`
+budget. Large walls/floors can remain several surface/object groups. These are
+conservative object hypotheses, not guaranteed instances or discovered names.
+
+Object prototypes combine normalized region features with bounded observation
+support and assignment agreement. All points assigned to one object use the
+same object-query score. RGB values and individual surface features remain
+available. `ObjectRegions` is the default semantic-map color transformer;
+`FeatureRegions` still shows surface fragmentation, and RGB8 shows camera color.
+Scene-graph markers show object centroids and object-level `near` relations.
+
+The typed scene graph and `scene_graph.json` include objects, their member region
+IDs, feature-table rows, bounds, support, agreement and query scores. The
+`object_features.f32` table contains one normalized row per object, ordered by
+its one-based object `feature_id`; it is separate from `region_features.f32`.
+`features.yaml` schema 7 describes both tables. `run.json` includes object counts,
+merge/split events and pending links. IDs identify groups within one run, not
+semantic classes shared between recordings.
+
+Pose-graph reconstruction replays the original RGB, depth, masks and embeddings
+under corrected camera poses, rebuilding object evidence along with geometry
+and surface association. After surface-ID transfer, shared observation provenance
+transfers object IDs one-to-one. Merges retain a supported ID, splits allocate
+new IDs for additional branches, and `revision.json` records the object
+correspondences. The reconstructed RGB cloud, surface graph, object graph and
+feature tables are committed/exported as one pose/map revision. Object relations
+follow supplied optimized poses; they do not add semantic factors to the upstream
+SLAM optimizer.

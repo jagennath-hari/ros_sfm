@@ -4,13 +4,15 @@
 #include <algorithm>
 
 namespace sfm_perception {
-class FeatureRegions : public rviz_default_plugins::PointCloudTransformer {
-  static int field(const sensor_msgs::msg::PointCloud2 &cloud) {
-    for(const auto*name:{"region_id","feature_id"})for(size_t i=0;i<cloud.fields.size();++i)if(cloud.fields[i].name==name &&
+class RegionColors : public rviz_default_plugins::PointCloudTransformer {
+  bool objects_;
+  int field(const sensor_msgs::msg::PointCloud2 &cloud) {
+    for(const auto*name:{objects_?"object_id":"region_id","region_id","feature_id"})for(size_t i=0;i<cloud.fields.size();++i)if(cloud.fields[i].name==name &&
        cloud.fields[i].datatype==sensor_msgs::msg::PointField::UINT32 && cloud.fields[i].count==1)return int(i);
     return -1;
   }
 public:
+  explicit RegionColors(bool objects=false):objects_(objects){}
   uint8_t supports(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud) override {
     return field(*cloud)>=0?Support_Color:Support_None;
   }
@@ -38,5 +40,9 @@ public:
     return true;
   }
 };
+class FeatureRegions final:public RegionColors {};
+class ObjectRegions final:public RegionColors {public:ObjectRegions():RegionColors(true){}};
 }
 PLUGINLIB_EXPORT_CLASS(sfm_perception::FeatureRegions,rviz_default_plugins::PointCloudTransformer)
+
+PLUGINLIB_EXPORT_CLASS(sfm_perception::ObjectRegions,rviz_default_plugins::PointCloudTransformer)

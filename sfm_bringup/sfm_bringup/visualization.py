@@ -33,7 +33,7 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
         if display['Name'] == 'Dense depth':
             display['Enabled'] = display['Value'] = profile['mapper'].get('use_gpu_depth', False)
         if display['Name']=='Map' and profile['mapper'].get('use_gpu_semantics',False):
-            display['Color Transformer']='FeatureRegions'
+            display['Color Transformer']='ObjectRegions'
     destination = Path(destination)
     destination.write_text(yaml.safe_dump(config, sort_keys=False))
     return destination

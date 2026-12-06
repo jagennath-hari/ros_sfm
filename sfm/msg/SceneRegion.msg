@@ -1,5 +1,6 @@
 # Persistent geometric/feature region, without a fixed class vocabulary.
 uint32 region_id
+uint32 object_id
 # One-based row in the matching feature-table snapshot; can change on compaction.
 uint32 feature_id
 geometry_msgs/Point centroid

@@ -24,7 +24,7 @@ find_package(ZLIB REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/Link.msg" "msg/MapGraph.msg" "msg/SceneRegion.msg" "msg/SceneRelation.msg" "msg/SceneGraph.msg"
+  "msg/Link.msg" "msg/MapGraph.msg" "msg/SceneRegion.msg" "msg/SceneRelation.msg" "msg/SceneGraph.msg" "msg/SceneObject.msg"
   "msg/MapRevision.msg" "srv/ApplyPoseGraph.srv" DEPENDENCIES std_msgs geometry_msgs nav_msgs)
 add_library(sfm_component SHARED src/sfm.cpp src/segmentation.cpp)
 target_include_directories(sfm_component PUBLIC

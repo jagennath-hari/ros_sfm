@@ -94,7 +94,9 @@ proximity edges and conservative merges are described in the
 GPU runs use pretrained **SAM3-LiteText-S1-16 + SigLIP 2 with TensorRT FP16**.
 Automatic point-grid masks require no semantic class list. The mapper fuses region
 embeddings across geometrically consistent observations, keeping compact feature
-references in one map cloud. The first run
+references in one map cloud. Repeated mask/geometry evidence reconciles surface
+regions into reversible object groups. The default ObjectRegions view colors
+these groups; FeatureRegions and RGB8 remain available for inspection. The first run
 downloads pinned weights and prepares GPU-specific engines in `models/cache`;
 subsequent runs verify and reuse them. All checkpoints download anonymously;
 no Hugging Face approval or token is required. `--baseline` or `--cpu` selects
@@ -108,7 +110,7 @@ To query the running feature map from another terminal:
 ```
 
 Select Intensity / `query_score` in RViz. Changing the query reuses the stored
-features and engines. Saved maps include `region_features.f32` and `features.yaml`;
+features and engines. Saved maps include `region_features.f32`, `object_features.f32` and `features.yaml`;
 keep those files with `map.pcd`.
 
 The default stack is **Ubuntu 24.04, NVIDIA CUDA 13.4.3, TensorRT 11.4.0.106,

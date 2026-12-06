@@ -1,5 +1,8 @@
 <library path="sfm_cloud_colors">
   <class name="sfm_perception/FeatureRegions" type="sfm_perception::FeatureRegions" base_class_type="rviz_default_plugins::PointCloudTransformer">
-    <description>Stable colors from persistent feature IDs. Gray means unknown.</description>
+    <description>Stable colors from persistent surface region IDs. Gray means unknown.</description>
+  </class>
+  <class name="sfm_perception/ObjectRegions" type="sfm_perception::ObjectRegions" base_class_type="rviz_default_plugins::PointCloudTransformer">
+    <description>Consistent colors for reconciled object groups. Gray means unknown.</description>
   </class>
 </library>

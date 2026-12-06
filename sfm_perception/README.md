@@ -116,7 +116,8 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 |---|---|
 | `x,y,z,rgb` | Fused geometry and camera color |
 | `feature_id` | One-based shared feature-table row; 0 is unknown |
-| `region_id` | Persistent scene-graph region ID; 0 is unknown |
+| `region_id` | Persistent surface region ID; 0 is unknown |
+| `object_id` | Reconciled object group ID; 0 is unknown |
 | `observation_count` | Integrated frames for this voxel |
 | `semantic_confidence` | Weighted temporal agreement |
 | `query_score` | Cosine to the optional text-query embedding; 0 when unset |
@@ -124,8 +125,8 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 | `depth_source` | Bitmask: 1 measured, 2 predicted, 3 mixed |
 | `depth_confidence` | Mean fusion reliability, independent of semantic agreement |
 
-The RViz Map display supports RGB8, the `FeatureRegions` color transformer for
-stable region-ID colors, or Intensity with a selected scalar field. The mapper
+The RViz Map display supports RGB8, the default `ObjectRegions` transformer for
+reconciled object colors, `FeatureRegions` for surface region IDs, or Intensity with a selected scalar field. The mapper
 publishes snapshots independently of inference (`cloud_publish_rate`, default
 2 Hz), and publishes a final snapshot when saving. The separate LiDAR SLAM map
 remains an independent pose-source diagnostic.
@@ -154,7 +155,8 @@ name discovery or guaranteed detections.
 
 - `map.pcd`: all published map fields, including feature IDs and temporal support.
 - `region_features.f32`: contiguous normalized FP32 rows, 768 values per feature.
-- `features.yaml`: schema 6, encoder identity, dimensions, indexing convention and query embedding.
+- `object_features.f32`: normalized object prototypes; member surfaces share query scores.
+- `features.yaml`: schema 7, encoder identity, dimensions, indexing convention and query embedding.
 - `semantic_model.yaml`: checkpoint/source revisions, engine hashes, numerical
   checks, proposal settings and deployment precision.
 - `trajectory.tum` and `run.json`: trajectory, frame counts and map statistics.

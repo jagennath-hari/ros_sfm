@@ -67,7 +67,10 @@ region retains a supported previous ID; a split retains one ID and allocates
 fresh IDs for the other branches. Updated observation lineage is carried into
 later corrections, so a newly split region does not acquire a new ID on every
 replay. RGB/semantic geometry, candidate evidence, region bounds, proximity edges
-and feature references are rebuilt as one state. Ambiguous or unsupported
+and feature references are rebuilt as one state. Object-level mask evidence,
+prototypes, memberships, bounds and proximity edges are rebuilt in that replay
+as well; shared observation provenance transfers object identities after surface
+identity reconciliation. Ambiguous or unsupported
 assignments can still receive new IDs.
 
 ## Revisions and final save
@@ -85,13 +88,13 @@ accepted final SLAM revision. Mapper export waits up to 30 minutes for replay.
 
 Artifacts are written into `revisions/revision-<number>/`. An atomic `current`
 symlink switch exposes the complete bundle. Root filenames such as `map.pcd`,
-`scene_graph.json`, `region_features.f32`, `trajectory.tum` and `run.json` link
+`scene_graph.json`, `region_features.f32`, `object_features.f32`, `trajectory.tum` and `run.json` link
 through `current`; resolve `current` once when reading multiple files to pin a
 revision across a concurrent save. Earlier completed revisions remain available.
 Model manifests remain at the run root because the models do not change.
 
 `revision.json` records correction anchors, source frames, replay-cache location,
-region correspondences and aliases. `observation_regions.u32` preserves current
+region correspondences and aliases, plus object correspondences. `observation_regions.u32` preserves current
 per-observation region lineage. `run.json` reports reconstruction count, replayed
 observations, cache bytes and correction-driven region merges/splits.
 

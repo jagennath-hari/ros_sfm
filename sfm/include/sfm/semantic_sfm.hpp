@@ -76,6 +76,8 @@ private:
   sfm::PoseField applied_field_;
   sfm::RegionAliases region_aliases_;
   sfm::IdentityTransfer region_transfer_;
+  sfm::ObjectTransfer object_transfer_;
+  uint64_t correction_object_merges_{},correction_object_splits_{};
   std::vector<std::vector<uint32_t>> observation_regions_;
   std::future<sfm::ReplayProduct> reconstruction_;
   std::optional<sfm::ReplayProduct> ready_reconstruction_;

@@ -80,7 +80,9 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     fusion_config_.absolute_tolerance=declare_parameter<double>("depth_consistency_absolute",.08);
     fusion_config_.relative_tolerance=declare_parameter<double>("depth_consistency_relative",.03);
     fusion_config_.normal_cosine=declare_parameter<double>("surface_normal_cosine",.8);
-    fusion_config_.merge_cosine=declare_parameter<double>("region_merge_cosine",.92);
+    fusion_config_.object_confirmation_views=declare_parameter<int>("object_confirmation_views",3);
+    fusion_config_.object_cosine=declare_parameter<double>("object_association_cosine",.88);
+    fusion_config_.object_max_extent=declare_parameter<double>("object_max_extent",3.);
     fusion_config_.contradiction_limit=declare_parameter<double>("surface_contradiction_limit",3.);
     fusion_config_.minimum_agreement=declare_parameter<double>("minimum_semantic_agreement",.6);
     const double cloud_rate=declare_parameter<double>("cloud_publish_rate",2.0);
@@ -304,6 +306,8 @@ void SemanticSfm::setTrajectory(const std::vector<sfm::TimedPose>&poses) {
 void SemanticSfm::commitReconstruction(sfm::ReplayProduct product) {
   map_->maintain();sfm::collectAliases(*map_,region_aliases_);
   region_transfer_=sfm::preserveRegionIdentity(product,*map_,region_aliases_);
+  object_transfer_=product.map->transferObjectIdentity(*map_,region_transfer_.correspondences);
+  correction_object_merges_+=object_transfer_.merges;correction_object_splits_+=object_transfer_.splits;
   for(const auto &[from,to]:region_transfer_.aliases)region_aliases_[from]=sfm::canonicalRegion(to,region_aliases_);
   correction_merges_+=region_transfer_.merges;correction_splits_+=region_transfer_.splits;
   map_=std::move(product.map);depth_consistency_=std::move(product.gate);applied_field_=std::move(product.field);
@@ -345,7 +349,7 @@ bool SemanticSfm::save() {
       const auto root=std::filesystem::path(output_dir_);auto final=root/"revisions"/name.str();auto staging=final;staging+=".tmp";
       if(std::filesystem::exists(staging))std::filesystem::remove_all(staging);
       std::filesystem::create_directories(staging);const auto destination=staging.string();
-      const auto saved_cloud = map_->cloud();
+      const auto scene=map_->scene();const auto saved_cloud = map_->cloud(&scene);
       const auto featured=std::count_if(saved_cloud.begin(),saved_cloud.end(),[](const auto&p){return p.feature_id!=0;});
       const auto labeled = std::count_if(saved_cloud.begin(), saved_cloud.end(), [](const auto &point) { return point.label != 0; });
       if (pcl::io::savePCDFileBinary(destination + "/map.pcd", saved_cloud) != 0) {
@@ -368,19 +372,19 @@ bool SemanticSfm::save() {
         archive.write(reinterpret_cast<const char *>(features.data()),features.size()*sizeof(float));archive.close();
         if(!archive)throw std::runtime_error("Fused feature table export failed");
         std::ofstream metadata(destination+"/features.yaml");
-        metadata << "schema_version: 6\nmap_revision: " << map_revision_ << "\npose_revision: " << applied_field_.revision << "\nembedding_dim: " << embedding_dimension_ << "\nembedding_model: " << embedding_model_ << "\nfeature_rows: " << feature_rows_
+        metadata << "schema_version: 7\nmap_revision: " << map_revision_ << "\npose_revision: " << applied_field_.revision << "\nembedding_dim: " << embedding_dimension_ << "\nembedding_model: " << embedding_model_ << "\nfeature_rows: " << feature_rows_
           << "\nfeature_index_field: feature_id\nindex_base: 1\nunknown_id: 0\n"
           << "storage: little-endian float32 row-major unit-normalized\n"
           << "semantic_confidence: bounded weighted temporal agreement\n"
           << "region_policy: geometry-and-feature-associated groups; not guaranteed object instances\n"
           << "persistent_region_field: region_id\nscene_graph: scene_graph.json\n"
-          << "query_embedding: [";
+          << "object_id_field: object_id\nobject_features: object_features.f32\nobject_feature_rows: " << scene.objects.size() << "\nquery_embedding: [";
         const auto query=get_parameter("query_embedding").as_double_array();
         for(size_t i=0;i<query.size();++i){if(i)metadata<<", ";metadata<<std::setprecision(17)<<query[i];}
         metadata << "]\n";metadata.close();
         if(!metadata)throw std::runtime_error("Feature metadata export failed");
       }
-      const auto scene=map_->scene();saveScene(scene,destination);
+      saveScene(scene,destination);
       const auto &fusion=map_->stats();const auto &gate=depth_consistency_->stats();
       std::ofstream report(destination + "/run.json");
       report << "{\n  \"processed_frames\": " << processed_
@@ -396,6 +400,14 @@ bool SemanticSfm::save() {
         << ",\n  \"feature_rows\": " << feature_rows_
         << ",\n  \"scene_regions\": " << scene.regions.size()
         << ",\n  \"scene_relations\": " << scene.relations.size()
+        << ",\n  \"scene_objects\": " << scene.objects.size()
+        << ",\n  \"object_relations\": " << scene.object_relations.size()
+        << ",\n  \"object_groups_merged\": " << map_->objects().merges()
+        << ",\n  \"object_groups_split\": " << map_->objects().splits()
+        << ",\n  \"pending_object_links\": " << map_->objects().pending()
+        << ",\n  \"object_candidate_capacity_drops\": " << map_->objects().dropped()
+        << ",\n  \"objects_merged_after_correction\": " << correction_object_merges_
+        << ",\n  \"objects_split_after_correction\": " << correction_object_splits_
         << ",\n  \"candidate_voxels\": " << map_->candidateCount()
         << ",\n  \"predicted_surfaces_promoted\": " << fusion.promoted
         << ",\n  \"candidates_expired\": " << fusion.expired
@@ -442,8 +454,8 @@ bool SemanticSfm::save() {
 void SemanticSfm::publishCloud() {
   if(cloud_header_.frame_id.empty() || !cloud_pub_ || !rclcpp::ok(get_node_base_interface()->get_context()))return;
   auto cloud=std::make_unique<sensor_msgs::msg::PointCloud2>();
-  pcl::toROSMsg(map_->cloud(),*cloud);cloud->header=cloud_header_;cloud_pub_->publish(std::move(cloud));
-  publishScene(map_->scene());publishRevision();
+  const auto scene=map_->scene();pcl::toROSMsg(map_->cloud(&scene),*cloud);cloud->header=cloud_header_;cloud_pub_->publish(std::move(cloud));
+  publishScene(scene);publishRevision();
 }
 
 void SemanticSfm::publishScene(const sfm::Scene &scene) {
@@ -451,25 +463,32 @@ void SemanticSfm::publishScene(const sfm::Scene &scene) {
   auto point=[](const Eigen::Vector3d&v){geometry_msgs::msg::Point p;p.x=v.x();p.y=v.y();p.z=v.z();return p;};
   std::map<uint32_t,geometry_msgs::msg::Point> centres;
   for(const auto&n:scene.regions) {
-    sfm::msg::SceneRegion r;r.region_id=n.id;r.feature_id=n.feature_id;r.centroid=point(n.centroid);
+    sfm::msg::SceneRegion r;r.region_id=n.id;r.object_id=n.object_id;r.feature_id=n.feature_id;r.centroid=point(n.centroid);
     r.minimum=point(n.minimum);r.maximum=point(n.maximum);r.voxel_count=n.voxel_count;r.observations=n.observations;
     r.semantic_agreement=n.agreement;r.depth_weight=n.depth_weight;centres[n.id]=r.centroid;message.regions.push_back(r);
   }
   for(const auto&e:scene.relations){sfm::msg::SceneRelation r;r.source=e.source;r.target=e.target;r.relation="near";r.observations=e.observations;message.relations.push_back(r);}
+  for(const auto&o:scene.objects) {
+    sfm::msg::SceneObject node;node.object_id=o.id;node.feature_id=o.feature_id;node.region_ids=o.regions;
+    node.centroid=point(o.centroid);node.minimum=point(o.minimum);node.maximum=point(o.maximum);
+    node.voxel_count=o.voxel_count;node.observations=o.observations;node.semantic_agreement=o.agreement;
+    node.depth_weight=o.depth_weight;node.query_score=o.query_score;message.objects.push_back(std::move(node));
+  }
+  for(const auto&e:scene.object_relations){sfm::msg::SceneRelation r;r.source=e.source;r.target=e.target;r.relation="near";r.observations=e.observations;message.object_relations.push_back(r);}
   scene_pub_->publish(message);
   if(!scene_markers_pub_->get_subscription_count())return;
   visualization_msgs::msg::MarkerArray markers;
   visualization_msgs::msg::Marker clear;clear.header=cloud_header_;clear.action=clear.DELETEALL;markers.markers.push_back(clear);
-  visualization_msgs::msg::Marker nodes;nodes.header=cloud_header_;nodes.ns="regions";nodes.id=0;nodes.type=nodes.SPHERE_LIST;nodes.action=nodes.ADD;
+  visualization_msgs::msg::Marker nodes;nodes.header=cloud_header_;nodes.ns="objects";nodes.id=0;nodes.type=nodes.SPHERE_LIST;nodes.action=nodes.ADD;
   nodes.pose.orientation.w=1;nodes.scale.x=nodes.scale.y=nodes.scale.z=.15;
-  for(const auto&n:scene.regions) {
-    nodes.points.push_back(centres.at(n.id));uint32_t hash=n.id*0x9e3779b9u;hash^=hash>>16;hash*=0x85ebca6bu;hash^=hash>>13;
+  centres.clear();for(const auto&n:scene.objects) {
+    centres[n.id]=point(n.centroid);nodes.points.push_back(centres.at(n.id));uint32_t hash=n.id*0x9e3779b9u;hash^=hash>>16;hash*=0x85ebca6bu;hash^=hash>>13;
     std_msgs::msg::ColorRGBA c;c.r=(64+(hash&255)%192)/255.f;c.g=(64+((hash>>8)&255)%192)/255.f;c.b=(64+((hash>>16)&255)%192)/255.f;c.a=1;nodes.colors.push_back(c);
   }
   markers.markers.push_back(nodes);
   visualization_msgs::msg::Marker edges;edges.header=cloud_header_;edges.ns="near";edges.id=1;edges.type=edges.LINE_LIST;edges.action=edges.ADD;
   edges.pose.orientation.w=1;edges.scale.x=.015;edges.color.r=edges.color.g=edges.color.b=.7;edges.color.a=.7;
-  for(const auto&e:scene.relations){edges.points.push_back(centres.at(e.source));edges.points.push_back(centres.at(e.target));}
+  for(const auto&e:scene.object_relations){edges.points.push_back(centres.at(e.source));edges.points.push_back(centres.at(e.target));}
   markers.markers.push_back(edges);scene_markers_pub_->publish(markers);
 }
 
@@ -479,7 +498,7 @@ void SemanticSfm::saveScene(const sfm::Scene &scene,const std::string&destinatio
   output<<"{\n  \"schema_version\": 1,\n  \"map_revision\": "<<map_revision_<<",\n  \"pose_revision\": "<<applied_field_.revision<<",\n  \"coordinate_frame\": "<<jsonString(cloud_header_.frame_id)<<",\n  \"region_id_field\": \"region_id\",\n  \"regions\": [";
   for(size_t i=0;i<scene.regions.size();++i) {
     const auto&n=scene.regions[i];if(i)output<<',';
-    output<<"\n    {\"region_id\":"<<n.id<<",\"feature_id\":"<<n.feature_id<<",\"centroid\":";vector(n.centroid);
+    output<<"\n    {\"region_id\":"<<n.id<<",\"object_id\":"<<n.object_id<<",\"feature_id\":"<<n.feature_id<<",\"centroid\":";vector(n.centroid);
     output<<",\"minimum\":";vector(n.minimum);output<<",\"maximum\":";vector(n.maximum);
     output<<",\"voxel_count\":"<<n.voxel_count<<",\"observations\":"<<n.observations<<",\"semantic_agreement\":"<<n.agreement<<",\"depth_weight\":"<<n.depth_weight<<'}';
   }
@@ -488,11 +507,25 @@ void SemanticSfm::saveScene(const sfm::Scene &scene,const std::string&destinatio
     const auto&e=scene.relations[i];if(i)output<<',';
     output<<"\n    {\"source\":"<<e.source<<",\"target\":"<<e.target<<",\"relation\":\"near\",\"observations\":"<<e.observations<<'}';
   }
-  output<<"\n  ]\n}\n";output.close();if(!output)throw std::runtime_error("Scene graph export failed");
+  output<<"\n  ],\n  \"object_id_field\":\"object_id\",\n  \"object_feature_table\":\"object_features.f32\",\n  \"embedding_dim\":"<<embedding_dimension_<<",\n  \"objects\":[";
+  std::ofstream features(destination+"/object_features.f32",std::ios::binary);
+  for(size_t i=0;i<scene.objects.size();++i) {
+    const auto&o=scene.objects[i];if(i)output<<',';
+    output<<"\n    {\"object_id\":"<<o.id<<",\"feature_id\":"<<o.feature_id<<",\"region_ids\":[";
+    for(size_t j=0;j<o.regions.size();++j){if(j)output<<',';output<<o.regions[j];}
+    output<<"],\"centroid\":";vector(o.centroid);output<<",\"minimum\":";vector(o.minimum);output<<",\"maximum\":";vector(o.maximum);
+    output<<",\"voxel_count\":"<<o.voxel_count<<",\"observations\":"<<o.observations<<",\"semantic_agreement\":"<<o.agreement<<",\"depth_weight\":"<<o.depth_weight<<",\"query_score\":"<<o.query_score<<'}';
+    features.write(reinterpret_cast<const char*>(o.embedding.data()),o.embedding.size()*sizeof(float));
+  }
+  features.close();if(!features)throw std::runtime_error("Object feature export failed");
+  output<<"\n  ],\n  \"object_relations\":[";
+  for(size_t i=0;i<scene.object_relations.size();++i){const auto&e=scene.object_relations[i];if(i)output<<',';
+    output<<"{\"source\":"<<e.source<<",\"target\":"<<e.target<<",\"relation\":\"near\",\"observations\":"<<e.observations<<'}';}
+  output<<"]\n}\n";output.close();if(!output)throw std::runtime_error("Scene graph export failed");
   std::ofstream config(destination+"/fusion.yaml");
   config<<"schema_version: 1\npolicy: multi_view_confirmation_and_geometry_feature_regions\n";
   for(const auto&name:{"prediction_confirmation_views","semantic_confirmation_views","max_candidate_voxels","candidate_ttl_frames","fusion_maintenance_interval","max_scene_edges",
-      "confirmation_baseline","depth_consistency_absolute","depth_consistency_relative","surface_normal_cosine","region_merge_cosine","surface_contradiction_limit",
+      "object_confirmation_views","object_association_cosine","object_max_extent","confirmation_baseline","depth_consistency_absolute","depth_consistency_relative","surface_normal_cosine","surface_contradiction_limit",
       "association_cosine","association_overlap","minimum_semantic_agreement","leaf_size","max_voxels","max_feature_regions",
       "enable_pose_correction","optimized_frame","pose_history_samples","pose_history_max_gap","observation_cache_gib"})
     config<<name<<": "<<get_parameter(name).value_to_string()<<'\n';
@@ -513,6 +546,9 @@ void SemanticSfm::saveScene(const sfm::Scene &scene,const std::string&destinatio
     const auto&c=region_transfer_.correspondences[i];if(i)revision<<',';
     revision<<"{\"previous_region_id\":"<<c.previous<<",\"current_region_id\":"<<c.current<<",\"shared_observations\":"<<c.observations<<'}';
   }
+  revision<<"],\n  \"object_correspondences\":[";
+  for(size_t i=0;i<object_transfer_.correspondences.size();++i){const auto&c=object_transfer_.correspondences[i];if(i)revision<<',';
+    revision<<"{\"previous_object_id\":"<<c.previous<<",\"current_object_id\":"<<c.current<<",\"shared_observations\":"<<c.observations<<'}';}
   revision<<"],\n  \"region_aliases\":[";bool first=true;
   for(const auto &[from,to]:region_aliases_){if(!first)revision<<',';first=false;revision<<'['<<from<<','<<sfm::canonicalRegion(to,region_aliases_)<<']';}
   revision<<"],\n  \"observation_region_lineage\":\"observation_regions.u32\",\n  \"lineage_layout\":\"little-endian uint64 frame_count; per frame uint32 region_count and that many uint32 persistent IDs\"\n}\n";revision.close();if(!revision)throw std::runtime_error("Reconstruction revision export failed");
@@ -613,6 +649,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       }
       if (gpu_semantics_) {
         feature_rows_=map_->featureCount();
+        if(map_->objects().dropped())RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),10000,"Object evidence capacity reached; some new grouping candidates were skipped");
         if(map_->featureSaturated())RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),10000,"Feature bank capacity reached; new groups remain unknown");
       }
       if (labels_pub_->get_subscription_count())

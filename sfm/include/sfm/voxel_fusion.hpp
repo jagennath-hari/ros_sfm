@@ -1,5 +1,6 @@
 #pragma once
 #include "sfm/fusion_types.hpp"
+#include "sfm/object_graph.hpp"
 #include "sfm/point.hpp"
 #include <pcl/point_cloud.h>
 #include <unordered_set>
@@ -63,9 +64,9 @@ public:
        !std::isfinite(config.absolute_tolerance) || config.absolute_tolerance<=0 ||
        !std::isfinite(config.relative_tolerance) || config.relative_tolerance<0 ||
        !std::isfinite(config.normal_cosine) || config.normal_cosine<0 || config.normal_cosine>1 ||
-       !std::isfinite(config.merge_cosine) || config.merge_cosine<cosine || config.merge_cosine>1 ||
        !std::isfinite(config.minimum_agreement) || config.minimum_agreement<0 || config.minimum_agreement>1 ||
-       !std::isfinite(config.contradiction_limit) || config.contradiction_limit<=0)
+       config.object_confirmation_views<2 || config.object_confirmation_views>8 || !std::isfinite(config.object_cosine) || config.object_cosine<0 || config.object_cosine>1 ||
+       !std::isfinite(config.object_max_extent) || config.object_max_extent<=0 || !std::isfinite(config.contradiction_limit) || config.contradiction_limit<=0)
       throw std::invalid_argument("Invalid voxel, region or multi-view fusion settings");
   }
   void insert(const Cloud &cloud,const std::vector<uint64_t>&regions={}){integrate(cloud,regions,{},{});}
@@ -150,7 +151,10 @@ public:
       });
       for(auto id:matches)++overlaps[r-1][id];
     }
-    std::vector<uint32_t> associations(confidence.size());std::vector<bool> update(confidence.size());
+    std::map<uint32_t,std::map<size_t,size_t>> object_mask_scores;
+    std::map<uint32_t,uint32_t> feature_rows_by_uid;
+    std::vector<uint32_t> associations(confidence.size());
+    std::vector<std::set<uint32_t>> surface_candidates(confidence.size());
     for(size_t r=0;r<confidence.size();++r) {
       if(supports[r]<3 || !std::isfinite(confidence[r]) || confidence[r]<=0)continue;
       const float *input=embeddings.data()+r*dimension_;float norm=0;
@@ -171,24 +175,36 @@ public:
       if(!id) {
         if(features_.size()>=feature_capacity_) {feature_saturated_=true;continue;}
         if(next_uid_==std::numeric_limits<uint32_t>::max())throw std::runtime_error("Persistent region ID range exhausted");
-        features_.emplace_back(dimension_);id=features_.size();features_.back().uid=++next_uid_;features_.back().parent=id;
+        features_.emplace_back(dimension_);id=features_.size();features_.back().uid=++next_uid_;features_.back().parent=id;objects_.ensure(features_.back().uid);
       }
-      associations[r]=id;auto &feature=features_[id-1];
+      associations[r]=id;surface_candidates[r].insert(id);
+      surface_candidates[r].insert(compatible_regions.begin(),compatible_regions.end());
+      // One instance mask may cover several geometrically distinct surfaces.
+      // Update their semantics without making every voxel adopt one surface ID.
+      for(auto target:surface_candidates[r]) {
+        auto uid=features_[target-1].uid;feature_rows_by_uid[uid]=target;
+        auto matched=overlaps[r].find(target);object_mask_scores[uid][r]+=matched==overlaps[r].end()?supports[r]:matched->second;
+      }
+
+    }
+    std::map<uint32_t,std::set<size_t>> object_masks;
+    for(const auto&[uid,scores]:object_mask_scores) {
+      size_t best=0,runner=0,r=0;
+      for(const auto&[candidate,count]:scores)if(count>best){runner=best;best=count;r=candidate;}else runner=std::max(runner,count);
+      if(best<3 || best<runner*1.5) {
+        for(const auto&[candidate,count]:scores)object_masks[uid].insert(candidate);
+        continue; // Conflicting masks do not overwrite a persistent prototype.
+      }
+      object_masks[uid].insert(r);auto&feature=features_[feature_rows_by_uid.at(uid)-1];
       bool novel=!view || feature.views.observe(view->pose.translation(),config_.view_baseline);
       if(novel && feature.last_frame!=frame_) {
+        const float*input=embeddings.data()+r*dimension_;float norm=0;for(size_t d=0;d<dimension_;++d)norm+=input[d]*input[d];norm=std::sqrt(norm);
         float w=std::min(confidence[r],1.f)*reliability[r]/supports[r],previous=std::min(feature.weight,32.f-w);
-        for(int d=0;d<dimension_;++d)feature.mean[d]=(feature.mean[d]*previous+(input[d]/norm)*w)/(previous+w);
-        feature.weight=previous+w;feature.norm=0;for(float v:feature.mean)feature.norm+=v*v;feature.norm=std::sqrt(feature.norm);
+        for(size_t d=0;d<dimension_;++d)feature.mean[d]=(feature.mean[d]*previous+(input[d]/norm)*w)/(previous+w);
+        feature.weight=previous+w;feature.norm=0;for(float value:feature.mean)feature.norm+=value*value;feature.norm=std::sqrt(feature.norm);
         increment(feature.observations);feature.last_frame=frame_;
         feature.qualified=!view || feature.views.size>=config_.semantic_views;updateQuery(feature);
-      }
-      update[r]=feature.last_frame==frame_;
-      if(view && view->independent)for(auto other:compatible_regions)if(other!=id && featureSimilarity(id,other)>=config_.merge_cosine) {
-        auto pair=ordered(features_[id-1].uid,features_[other-1].uid);auto near=edges_.find(pair);
-        if(near==edges_.end() || near->second.normal_observations<2)continue;
-        if(merges_.size()>=config_.max_edges && !merges_.count(pair))continue;
-        auto &e=merges_[pair];if(e.frame!=frame_ && e.views.observe(view->pose.translation(),config_.view_baseline))
-          {increment(e.observations);e.frame=frame_;}
+        if(feature.qualified)objects_.ensure(feature.uid);
       }
     }
     std::unordered_set<size_t> touched;
@@ -196,23 +212,28 @@ public:
       const auto &v=reduced.at(key);auto &state=points_[index];
       if(touched.insert(index).second)fuseGeometry(index,v);
       auto local=dominant(v);state.legacy_region=local;
-      if(local && local<=associations.size() && associations[local-1] && update[local-1]) {
+      if(local && local<=associations.size() && associations[local-1]) {
+        auto target=associations[local-1],current=root(state.point.feature_id);
+        if(current && surface_candidates[local-1].count(current))target=current;
+        if(features_[target-1].last_frame!=frame_)continue;
         // Each persistent surface receives at most one semantic vote per frame.
         if(state.semantic_frame==frame_)continue;state.semantic_frame=frame_;
-        vote(state,associations[local-1],std::min(confidence[local-1],1.f)*v.point.depth_confidence);
+        vote(state,target,std::min(confidence[local-1],1.f)*v.point.depth_confidence);
       }
     }
     if(!view || view->independent)updateEdges(touched,view);
+    if(view && view->independent) {
+      std::set<std::pair<uint32_t,uint32_t>> adjacent;std::map<uint32_t,uint32_t> by_uid;
+      for(uint32_t i=0;i<features_.size();++i)if(root(i+1)==i+1)by_uid[features_[i].uid]=i+1;
+      for(const auto&[pair,e]:edges_)if(e.observations>=2)adjacent.insert(pair);
+      objects_.observe(object_masks,adjacent,view->pose.translation(),config_,[&](auto a,auto b){
+        return by_uid.count(a) && by_uid.count(b)?featureSimilarity(by_uid.at(a),by_uid.at(b)):0.f;
+      });
+    }
     for(size_t i=0;i<associations.size();++i)if(auto id=root(associations[i]))last_associations_[i]=features_[id-1].uid;
     if(frame_%config_.maintenance_interval==0)maintain();
   }
   void maintain() {
-    std::unordered_map<uint32_t,uint32_t> uid_to_slot;
-    for(uint32_t i=0;i<features_.size();++i)if(root(i+1)==i+1)uid_to_slot[features_[i].uid]=i+1;
-    for(const auto &[pair,e]:merges_)if(e.observations>=3 && uid_to_slot.count(pair.first) && uid_to_slot.count(pair.second)) {
-      auto a=root(uid_to_slot[pair.first]),b=root(uid_to_slot[pair.second]);
-      if(a!=b && featureSimilarity(a,b)>=config_.merge_cosine)mergeFeatures(a,b);
-    }
     std::vector<bool> used(features_.size());std::vector<size_t> references(features_.size());
     for(const auto&s:points_)if(s.active) {
       auto a=root(s.point.feature_id),b=root(s.alternate);if(a)++references[a-1];if(b && b!=a)++references[b-1];
@@ -233,7 +254,7 @@ public:
     stats_.removed_features+=features_.size()-compact.size();
     auto remap=[&](uint32_t id){return id?mapping[id-1]:0;};
     for(auto&s:points_)if(s.active){s.point.feature_id=remap(s.point.feature_id);s.alternate=remap(s.alternate);}
-    features_=std::move(compact);
+    features_=std::move(compact);objects_.relabelRegions(canonical_uid);
     std::unordered_set<uint32_t> alive;for(const auto&f:features_)alive.insert(f.uid);
     auto clean_edges=[&](auto &edges) {
       std::decay_t<decltype(edges)> clean;
@@ -244,7 +265,7 @@ public:
       }
       edges=std::move(clean);
     };
-    clean_edges(edges_);clean_edges(merges_);
+    clean_edges(edges_);
     for(auto it=candidates_.begin();it!=candidates_.end();) {
       if(frame_-it->second.seen>uint64_t(config_.candidate_ttl) || frame_-it->second.created>uint64_t(config_.candidate_ttl)*3)
         {it=candidates_.erase(it);++stats_.expired;}else ++it;
@@ -253,18 +274,21 @@ public:
     for(auto&s:points_)if(s.active)points.push_back(std::move(s));points_=std::move(points);
     free_.clear();lookup_.clear();blocks_.clear();
     for(size_t i=0;i<points_.size();++i){lookup_[points_[i].key]=i;blocks_[blockFor(points_[i].point)].push_back(i);}
+    objects_.reconcile(objectSurfaces(surfaceScene()),config_,leaf_*1.75);
   }
-  Cloud cloud()const {
+  Cloud cloud(const Scene*snapshot=nullptr)const {
+    Scene owned;if(!snapshot && !features_.empty()){owned=scene();snapshot=&owned;}
+    std::map<uint32_t,float> scores;if(snapshot)for(const auto&o:snapshot->objects)scores[o.id]=o.query_score;
     Cloud out;out.reserve(active_);
     for(const auto&s:points_)if(s.active) {
       auto p=s.point;uint32_t id=root(p.feature_id);
-      if(id && features_[id-1].qualified && p.semantic_confidence>=config_.minimum_agreement){p.feature_id=id;p.region_id=features_[id-1].uid;p.query_score=features_[id-1].query;}
-      else {p.feature_id=0;p.region_id=0;p.query_score=0;p.semantic_confidence=0;}
+      if(id && features_[id-1].qualified && p.semantic_confidence>=config_.minimum_agreement){p.feature_id=id;p.region_id=features_[id-1].uid;p.object_id=objects_.object(p.region_id);p.query_score=p.object_id && scores.count(p.object_id)?scores.at(p.object_id):features_[id-1].query;}
+      else {p.feature_id=0;p.region_id=0;p.object_id=0;p.query_score=0;p.semantic_confidence=0;}
       out.push_back(p);
     }
     return out;
   }
-  Scene scene()const {
+  Scene surfaceScene()const {
     std::map<uint32_t,SceneRegion> regions;
     for(const auto&s:points_)if(s.active) {
       auto id=root(s.point.feature_id);if(!id || !features_[id-1].qualified || s.point.semantic_confidence<config_.minimum_agreement)continue;
@@ -279,6 +303,21 @@ public:
     std::sort(out.relations.begin(),out.relations.end(),[](const auto&a,const auto&b){return std::tie(a.source,a.target)<std::tie(b.source,b.target);});
     return out;
   }
+  std::vector<ObjectSurface> objectSurfaces(const Scene&scene)const {
+    std::vector<ObjectSurface> out;out.reserve(scene.regions.size());
+    for(const auto&r:scene.regions){const auto&f=features_.at(r.feature_id-1);out.push_back({r,&f.mean,f.norm});}return out;
+  }
+  Scene scene()const {
+    auto out=surfaceScene();out.objects=objects_.snapshot(objectSurfaces(out),dimension_,query_);
+    for(auto&r:out.regions)r.object_id=objects_.object(r.id);
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> near;
+    for(const auto&e:out.relations){auto a=objects_.object(e.source),b=objects_.object(e.target);if(a && b && a!=b){auto key=ordered(a,b);near[key]=std::max(near[key],e.observations);}}
+    for(const auto&[pair,count]:near)out.object_relations.push_back({pair.first,pair.second,count});return out;
+  }
+  ObjectTransfer transferObjectIdentity(const VoxelMap&previous,const std::vector<IdentityCorrespondence>&regions) {
+    return objects_.transferIdentity(previous.objects_,regions);
+  }
+  const ObjectGraph&objects()const{return objects_;}
   std::vector<uint64_t> regionIndices()const {std::vector<uint64_t> out;for(const auto&s:points_)if(s.active)out.push_back(root(s.point.feature_id)?root(s.point.feature_id):s.legacy_region);return out;}
   std::vector<float> featureTable()const {std::vector<float> out;out.reserve(features_.size()*dimension_);for(const auto&f:features_)for(float v:f.mean)out.push_back(f.norm>0?v/f.norm:0);return out;}
   size_t dimension()const{return dimension_;}
@@ -292,9 +331,10 @@ public:
     std::unordered_set<uint32_t> unique;
     for(const auto&f:features_)if(!mapping.count(f.uid) || !mapping.at(f.uid) || !unique.insert(mapping.at(f.uid)).second)
       throw std::invalid_argument("Region relabeling must be complete and one-to-one");
+    objects_.relabelRegions(mapping);
     for(auto&f:features_)f.uid=mapping.at(f.uid);
     auto relabel_edges=[&](auto&edges){std::decay_t<decltype(edges)> out;for(const auto &[pair,e]:edges)out[ordered(mapping.at(pair.first),mapping.at(pair.second))]=e;edges=std::move(out);};
-    relabel_edges(edges_);relabel_edges(merges_);
+    relabel_edges(edges_);
     for(auto&id:last_associations_)if(id && mapping.count(id))id=mapping.at(id);else id=0;
     next_uid_=highest;retired_regions_.clear();
   }
@@ -313,10 +353,10 @@ private:
   bool saturated_{},feature_saturated_{};uint64_t frame_{};uint32_t next_uid_{};size_t dimension_;std::vector<float> query_;
   std::unordered_map<Key,size_t,Hash> lookup_;std::unordered_map<Key,std::vector<size_t>,Hash> blocks_;
   std::unordered_map<Key,Candidate,Hash> candidates_;std::vector<Observation> points_;std::vector<size_t> free_;
-  std::vector<Feature> features_;
+  std::vector<Feature> features_;ObjectGraph objects_;
   std::vector<uint32_t> last_associations_;
   std::vector<std::pair<uint32_t,uint32_t>> retired_regions_;
-  std::unordered_map<Pair,Edge,PairHash> edges_,merges_;
+  std::unordered_map<Pair,Edge,PairHash> edges_;
   static Pair ordered(uint32_t a,uint32_t b){return {std::min(a,b),std::max(a,b)};}
   static void increment(uint32_t &v){if(v<std::numeric_limits<uint32_t>::max())++v;}
   uint32_t root(uint32_t id)const {while(id && features_.at(id-1).parent!=id)id=features_[id-1].parent;return id;}
@@ -414,14 +454,6 @@ private:
   float dot(const Feature&f,const float*input)const {float out=0;for(int d=0;d<dimension_;++d)out+=f.mean[d]*input[d];return f.norm>0?out/f.norm:0;}
   float featureSimilarity(uint32_t a,uint32_t b)const {const auto&f=features_[a-1];const auto&g=features_[b-1];return g.norm>0?dot(f,g.mean.data())/g.norm:0;}
   void updateQuery(Feature&f){f.query=0;if(f.norm>0)for(int d=0;d<dimension_;++d)f.query+=f.mean[d]*query_[d]/f.norm;}
-  void mergeFeatures(uint32_t a,uint32_t b) {
-    if(features_[b-1].uid<features_[a-1].uid)std::swap(a,b);
-    auto&f=features_[a-1];auto&g=features_[b-1];float wa=std::min(f.weight,16.f),wb=std::min(g.weight,16.f);
-    for(int d=0;d<dimension_;++d)f.mean[d]=(f.mean[d]*wa+g.mean[d]*wb)/std::max(wa+wb,1e-8f);
-    f.weight=wa+wb;f.norm=0;for(float x:f.mean)f.norm+=x*x;f.norm=std::sqrt(f.norm);f.observations=std::max(f.observations,g.observations);
-    for(int i=0;i<g.views.size;++i)f.views.observe(g.views.positions[i].cast<double>(),config_.view_baseline);
-    f.qualified=f.qualified||g.qualified;g.parent=a;retired_regions_.emplace_back(g.uid,f.uid);updateQuery(f);++stats_.merged;
-  }
   void updateEdges(const std::unordered_set<size_t>&touched,const FusionView*view) {
     for(auto index:touched) {
       const auto&s=points_[index];auto id=root(s.point.feature_id);if(!id || !features_[id-1].qualified)continue;

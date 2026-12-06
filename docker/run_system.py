@@ -221,6 +221,7 @@ def main():
             if not report.get('gpu_semantics_enabled') or report.get('embedding_dim') != yaml.safe_load((Path(bundle)/'manifest.yaml').read_text())['embedding_dim']:
                 raise RuntimeError('The semantic export did not use the requested GPU backend')
             expected = {'region_features.f32': report['feature_rows']*report['embedding_dim']*4}
+            expected['object_features.f32']=report['scene_objects']*report['embedding_dim']*4
             for name, size in expected.items():
                 if not (semantic/name).is_file() or (semantic/name).stat().st_size != size:
                     raise RuntimeError(f'Semantic export size mismatch: {name}')
@@ -229,6 +230,11 @@ def main():
             scene=json.loads((semantic/'scene_graph.json').read_text())
             if scene.get('schema_version')!=1 or len(scene.get('regions',[]))!=report.get('scene_regions') or not (semantic/'fusion.yaml').is_file():
                 raise RuntimeError('Scene graph/fusion export contract missing')
+            if len(scene.get('objects',[]))!=report.get('scene_objects') or len(scene.get('object_relations',[]))!=report.get('object_relations'):
+                raise RuntimeError('Object graph export contract missing')
+            members={region['region_id']:region['object_id'] for region in scene['regions']}
+            if any(not obj['region_ids'] or obj['feature_id']!=i+1 or any(members.get(region)!=obj['object_id'] for region in obj['region_ids']) for i,obj in enumerate(scene['objects'])):
+                raise RuntimeError('Object membership/feature references are inconsistent')
             revision=json.loads((semantic/'revision.json').read_text())
             if (revision['map_revision']!=report['map_revision'] or revision['pose_revision']!=report['pose_revision'] or
                 scene['map_revision']!=revision['map_revision'] or scene['pose_revision']!=revision['pose_revision']):

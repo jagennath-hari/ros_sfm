@@ -55,7 +55,7 @@ inline ReplayProduct rebuildObservations(const std::vector<ObservationJournal::E
   for(size_t i=0;i<entries.size();++i)replayObservation(out,ObservationJournal::read(entries[i]),config,lineage.empty()?nullptr:&lineage[i]);
   out.map->maintain();collectAliases(*out.map,out.aliases);return out;
 }
-struct RegionCorrespondence {uint32_t previous{},current{};uint64_t observations{};};
+using RegionCorrespondence=IdentityCorrespondence;
 struct IdentityTransfer {std::vector<RegionCorrespondence> correspondences;RegionAliases aliases;size_t merges{},splits{};};
 inline IdentityTransfer preserveRegionIdentity(ReplayProduct&rebuilt,const VoxelMap&previous,const RegionAliases&old_aliases) {
   rebuilt.map->maintain();collectAliases(*rebuilt.map,rebuilt.aliases);

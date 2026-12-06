@@ -21,6 +21,7 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
         'Camera trajectory': profile['outputs']['trajectory'],
         'RGB image': profile['topics']['rgb'],
         'Sparse depth': profile['topics']['depth'],
+        'Dense depth': profile['topics']['depth_gpu'],
         'Semantic overlay': profile['outputs']['overlay'],
         'LiDAR alignment': profile['topics']['alignment'],
     }
@@ -29,6 +30,8 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
             display['Topic']['Value'] = resolve_name(profile, routes[display['Name']])
         if display['Name'] == 'Semantic overlay':
             display['Enabled'] = display['Value'] = profile['mapper'].get('use_gpu_semantics', False)
+        if display['Name'] == 'Dense depth':
+            display['Enabled'] = display['Value'] = profile['mapper'].get('use_gpu_depth', False)
         if display['Name']=='Map' and profile['mapper'].get('use_gpu_semantics',False):
             display['Color Transformer']='FeatureRegions'
     destination = Path(destination)

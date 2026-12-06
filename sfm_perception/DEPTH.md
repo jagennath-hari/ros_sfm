@@ -86,8 +86,14 @@ Do not treat completed surfaces as independently measured ground truth.
 `sfm_perception::DepthPro` runs in the same component container as SAM/CLIP and the
 mapper. The live DepthFrame TypeAdapter carries shared CUDA storage, the original
 RGB message and calibrated CameraInfo. Its serialized Image representation is a
-32FC1 diagnostic view. In a default profile it is available on `/sfm/depth/gpu`;
-select that topic in an optional RViz Image display to inspect dense depth.
+32FC1 diagnostic view on the profile's `depth_gpu` topic (`/depth/gpu` in the
+default demo).
+
+The default RViz layout automatically enables **Dense depth** when GPU depth is
+active and routes it through the dataset profile. It displays 32FC1 metric depth
+with a fixed 0–30 m grayscale range, adjustable in the display properties. This
+is the dense input with measured samples retained, before mapper consistency
+filtering and surface confirmation. Input-depth/CPU runs leave the display off.
 The existing FeatureRegions cloud display is unchanged.
 
 RGB is uploaded once by the depth stage. Segmentation waits on its CUDA event

@@ -111,9 +111,12 @@ def main():
         overrides['model_path'] = args.model
     if bundle:
         overrides.update(use_gpu_semantics=True, semantic_bundle=bundle)
-        profile['mapper']['use_gpu_semantics'] = True
     if depth_bundle:overrides.update(use_gpu_depth=True,depth_bundle=depth_bundle)
     plan = component_plan(profile, args.params, overrides, use_sim_time=bool(args.bag))
+    # Match the viewer to effective component settings, including parameter-file
+    # overrides, rather than only the settings originally present in the profile.
+    for backend in ('use_gpu_depth', 'use_gpu_semantics'):
+        profile['mapper'][backend] = plan[-1]['parameters'].get(backend, False)
     if args.device == 'cuda':
         import torch
         if not torch.cuda.is_available():

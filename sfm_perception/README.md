@@ -125,8 +125,8 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 | `depth_source` | Bitmask: 1 measured, 2 predicted, 3 mixed |
 | `depth_confidence` | Mean fusion reliability, independent of semantic agreement |
 
-The RViz Map display supports RGB8, the default `ObjectRegions` transformer for
-reconciled object colors, `FeatureRegions` for surface region IDs, or Intensity with a selected scalar field. The mapper
+The RViz Map display supports RGB8, the default `FeatureRegions` transformer for
+surface region IDs, `ObjectRegions` for reconciled object colors, or Intensity with a selected scalar field. The mapper
 publishes snapshots independently of inference (`cloud_publish_rate`, default
 2 Hz), and publishes a final snapshot when saving. The separate LiDAR SLAM map
 remains an independent pose-source diagnostic.

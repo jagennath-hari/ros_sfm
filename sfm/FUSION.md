@@ -140,8 +140,8 @@ conservative object hypotheses, not guaranteed instances or discovered names.
 Object prototypes combine normalized region features with bounded observation
 support and assignment agreement. All points assigned to one object use the
 same object-query score. RGB values and individual surface features remain
-available. `ObjectRegions` is the default semantic-map color transformer;
-`FeatureRegions` still shows surface fragmentation, and RGB8 shows camera color.
+available. `FeatureRegions` is the default semantic-map color transformer;
+`ObjectRegions` shows reconciled object groups, and RGB8 shows camera color.
 Scene-graph markers show object centroids and object-level `near` relations.
 
 The typed scene graph and `scene_graph.json` include objects, their member region

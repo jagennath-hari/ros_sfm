@@ -95,8 +95,8 @@ GPU runs use pretrained **SAM3-LiteText-S1-16 + SigLIP 2 with TensorRT FP16**.
 Automatic point-grid masks require no semantic class list. The mapper fuses region
 embeddings across geometrically consistent observations, keeping compact feature
 references in one map cloud. Repeated mask/geometry evidence reconciles surface
-regions into reversible object groups. The default ObjectRegions view colors
-these groups; FeatureRegions and RGB8 remain available for inspection. The first run
+regions into reversible object groups. The default FeatureRegions view colors
+surface regions; ObjectRegions and RGB8 remain available for inspection. The first run
 downloads pinned weights and prepares GPU-specific engines in `models/cache`;
 subsequent runs verify and reuse them. All checkpoints download anonymously;
 no Hugging Face approval or token is required. `--baseline` or `--cpu` selects

@@ -64,7 +64,13 @@ private:
   void saveScene(const sfm::Scene&,const std::string&);
   bool applyPoses(const nav_msgs::msg::Path&,std::string&);
   void pollReconstruction(bool finish=false);
-  void launchReconstruction();
+  void launchReconstruction(bool immediate=false);
+  void recordReplayMetrics(bool cancelled);
+  std::shared_ptr<sfm::ReplayControl> replay_control_;
+  sfm::ReplayProgress replay_totals_;
+  uint64_t cancelled_reconstructions_{};
+  double reconstruction_debounce_seconds_{.25};
+  std::chrono::steady_clock::time_point reconstruction_not_before_{};
   void commitReconstruction(sfm::ReplayProduct);
   void advanceRevision(const std_msgs::msg::Header*source=nullptr);
   void publishRevision();

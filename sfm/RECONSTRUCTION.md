@@ -40,7 +40,15 @@ the raw prediction losslessly while avoiding a second dense float image.
 
 Records use versioned little-endian binary data, zlib compression and a checksum.
 They are written to a temporary file and renamed before appearing in the index.
-Replay decodes one observation at a time. The byte budget defaults to 64 GiB of
+Replay uses the format-compatible libdeflate decoder when available and verifies
+both the stream and record checksums. The Docker image includes it; standalone
+builds can install `libdeflate-dev`, or use the zlib fallback with
+`-DSFM_WITH_LIBDEFLATE=OFF`. The cache format and existing records stay compatible.
+Decoded images copy directly from the record without temporary image byte arrays.
+A background reader prefetches at most two queued observations, with a 64 MiB
+queued-payload budget. One larger record can occupy an otherwise empty queue;
+the existing 256 MiB raw-record limit still applies. A reader in flight and the
+observation being fused are additional to that queue budget. The byte budget defaults to 64 GiB of
 compressed records. Reaching it or failing a cache write stops the run visibly;
 the mapper does not silently discard observations needed for correction.
 The cache contains processed observations, so replay never reruns TensorRT,
@@ -48,15 +56,21 @@ SAM/SigLIP 2 or TorchScript inference.
 
 ## Reconstruction and identities
 
-An optimized-path revision schedules a background CPU reconstruction. It starts
+An optimized-path revision schedules a background reconstruction. GPU runs use
+CUDA depth consistency/normals/projection; voxel/object fusion remains on CPU. It starts
 with fresh geometry, depth-consistency history, candidate support, feature
 fusion and scene-graph state, then replays observations in timestamp order under
 the corrected camera poses. This can remove bad geometry, merge duplicate
 regions and separate regions whose earlier overlap came from pose error.
 
 The live map continues to accept observations under its current pose revision.
-A finished reconstruction catches up with the observation tail before replacing
-that complete state. Newer pose revisions supersede stale reconstruction jobs.
+A finished reconstruction catches up with the observation tail in a worker before
+replacing that complete state. A newer pose revision requests cancellation;
+workers check before/after reading, geometry processing, fusion and finalization.
+Cancelled partial maps are discarded. Cancellation waits for the current operation
+to finish, rather than interrupting a map update or decompressor mid-operation.
+A short debounce coalesces pose-update bursts. Final save bypasses that delay and
+waits for the newest accepted revision, including all retained observations.
 Large histories therefore introduce correction latency; there is no immediate
 whole-map deformation or real-time replay guarantee. During that interval,
 SLAM may already have updated the platform's `map -> odom` transform.
@@ -120,3 +134,24 @@ with their desired path before `sfm/save_map`. A scene graph follows the poses
 the optimizer supplies; incorrect loop closures and calibration can still
 produce an incorrect reconstruction. Validate full-sequence quality on the
 target dataset.
+
+## Replay performance controls
+
+These mapper parameters are fixed at launch:
+
+| Parameter | Default | Behavior |
+|---|---:|---|
+| `reconstruction_prefetch_frames` | 2 | Queued decoded observations; 0 selects serial reading, maximum 16 |
+| `reconstruction_prefetch_mib` | 64 | Queued decoded payload budget; one oversized record may enter an empty queue |
+| `reconstruction_debounce_seconds` | 0.25 | Coalesce live pose updates before launching the latest reconstruction |
+
+Worker logs report the target pose revision, completed/total observations, phase,
+elapsed time and an approximate remaining time every two seconds. The estimate
+covers remaining observations; final identity reconciliation and export have
+separate phase messages. Catch-up keeps using the same private map, depth history,
+region lineage and cancellation control without blocking live callbacks.
+
+`run.json` records cancelled jobs, total reconstruction/read/geometry/fusion/wait
+time, peak queued frames/bytes. Decompression runs
+overlap fusion, so their measured times must not be added to predict wall time.
+Cancelled work is included in reconstruction totals.

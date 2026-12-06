@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
 FROM sfm_slam_devel AS builder
 WORKDIR /ws
+RUN dpkg-query -W -f='${Status}' libdeflate-dev 2>/dev/null | grep -q 'install ok installed' || \
+    (apt-get update && apt-get install -y --no-install-recommends libdeflate-dev && rm -rf /var/lib/apt/lists/*)
 COPY cmake /ws/src/cmake
 COPY sfm /ws/src/sfm
 COPY sfm_frames /ws/src/sfm_frames
@@ -24,6 +26,8 @@ RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
     if [ "$SFM_BUILD_TESTING" = ON ]; then colcon test --event-handlers console_direct+ && colcon test-result --verbose; fi
 
 FROM sfm_models_runtime AS runtime
+RUN dpkg-query -W -f='${Status}' libdeflate0 2>/dev/null | grep -q 'install ok installed' || \
+    (apt-get update && apt-get install -y --no-install-recommends libdeflate0 && rm -rf /var/lib/apt/lists/*)
 WORKDIR /ws
 COPY --from=builder /ws/install /ws/install
 COPY docker/entrypoint.sh /usr/local/bin/sfm-entrypoint

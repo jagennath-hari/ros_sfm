@@ -2,7 +2,11 @@
 #include "sfm/pose_corrections.hpp"
 #include <opencv2/core.hpp>
 #include <zlib.h>
+#ifdef SFM_WITH_LIBDEFLATE
+#include <libdeflate.h>
+#endif
 #include <bit>
+#include <new>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +24,26 @@ struct ObservationRecord {
   std::vector<float> embeddings,confidence;std::vector<uint32_t> prior_regions;
 };
 namespace journal_detail {
+// Compatible with existing zlib-wrapped records. Each replay reader owns its
+// decoder; SIMD decompression and CRC avoid changing the on-disk schema.
+inline void decompress(const uint8_t*compressed,size_t size,uint8_t*data,size_t expected,uint32_t checksum) {
+#ifdef SFM_WITH_LIBDEFLATE
+  struct Decoder {
+    libdeflate_decompressor*value{libdeflate_alloc_decompressor()};
+    Decoder(){if(!value)throw std::bad_alloc{};}
+    ~Decoder(){libdeflate_free_decompressor(value);}
+  };
+  thread_local Decoder decoder;
+  size_t consumed{},written{};
+  if(libdeflate_zlib_decompress_ex(decoder.value,compressed,size,data,expected,&consumed,&written)!=LIBDEFLATE_SUCCESS ||
+      consumed!=size || written!=expected || libdeflate_crc32(0,data,expected)!=checksum)
+    throw std::runtime_error("Observation cache checksum/decompression failed");
+#else
+  uLongf length=expected;
+  if(uncompress(data,&length,compressed,size)!=Z_OK || length!=expected || crc32(0,data,expected)!=checksum)
+    throw std::runtime_error("Observation cache checksum/decompression failed");
+#endif
+}
 struct Writer {
   std::vector<uint8_t> data;
   template<class T>void put(const T&value){static_assert(std::is_trivially_copyable_v<T>);auto p=reinterpret_cast<const uint8_t*>(&value);data.insert(data.end(),p,p+sizeof(T));}
@@ -30,10 +54,17 @@ struct Reader {
   const std::vector<uint8_t>&data;size_t offset{};
   template<class T>T get(){if(sizeof(T)>data.size()-offset)throw std::runtime_error("Truncated observation");T value;std::memcpy(&value,data.data()+offset,sizeof(T));offset+=sizeof(T);return value;}
   template<class T>std::vector<T> array(size_t maximum){auto count=get<uint64_t>();if(count>maximum || count>(data.size()-offset)/sizeof(T))throw std::runtime_error("Invalid observation array length");std::vector<T> out(count);if(count)std::memcpy(out.data(),data.data()+offset,count*sizeof(T));offset+=count*sizeof(T);return out;}
-  cv::Mat mat(){int rows=get<int32_t>(),cols=get<int32_t>(),type=get<int32_t>();auto bytes=array<uint8_t>(256<<20);
-    if(rows==0 && cols==0 && bytes.empty())return {};
-    if(rows<=0 || cols<=0 || rows>8192 || cols>8192 || (type!=CV_8UC1 && type!=CV_8UC3 && type!=CV_16UC1 && type!=CV_32FC1))throw std::runtime_error("Invalid cached image shape/type");
-    cv::Mat out(rows,cols,type);if(out.total()*out.elemSize()!=bytes.size())throw std::runtime_error("Cached image byte count mismatch");std::memcpy(out.data,bytes.data(),bytes.size());return out;}
+  cv::Mat mat(){
+    int rows=get<int32_t>(),cols=get<int32_t>(),type=get<int32_t>();auto count=get<uint64_t>();
+    if(count>256u<<20 || count>data.size()-offset)throw std::runtime_error("Invalid cached image length");
+    if(rows==0 && cols==0 && count==0)return {};
+    if(rows<=0 || cols<=0 || rows>8192 || cols>8192 ||
+       (type!=CV_8UC1 && type!=CV_8UC3 && type!=CV_16UC1 && type!=CV_32FC1))throw std::runtime_error("Invalid cached image shape/type");
+    if(size_t(rows)*cols*CV_ELEM_SIZE(type)!=count)throw std::runtime_error("Cached image byte count mismatch");
+    // Copy directly out of the decoded record; avoid allocating and copying
+    // a temporary byte vector for every image in every replayed observation.
+    cv::Mat out(rows,cols,type);std::memcpy(out.data,data.data()+offset,count);offset+=count;return out;
+  }
 };
 }
 
@@ -96,14 +127,18 @@ public:
     Reader header{file};auto schema=header.get<uint64_t>();if(schema!=0x314c4e4a4d4653 && schema!=0x324c4e4a4d4653)throw std::runtime_error("Unsupported observation cache schema");
     auto raw=header.get<uint64_t>(),compressed=header.get<uint64_t>();auto checksum=header.get<uint32_t>();
     if(raw>256u<<20 || compressed!=file.size()-header.offset)throw std::runtime_error("Invalid compressed observation size");
-    std::vector<uint8_t> data(raw);uLongf length=raw;
-    if(uncompress(data.data(),&length,file.data()+header.offset,compressed)!=Z_OK || length!=raw || crc32(0,data.data(),data.size())!=checksum)throw std::runtime_error("Observation cache checksum/decompression failed");
+    std::vector<uint8_t> data(raw);
+    decompress(file.data()+header.offset,compressed,data.data(),data.size(),checksum);
     Reader r{data};ObservationRecord out;out.stamp=r.get<int64_t>();for(int i=0;i<16;++i)out.original_pose.matrix().data()[i]=r.get<double>();
     out.fx=r.get<double>();out.fy=r.get<double>();out.cx=r.get<double>();out.cy=r.get<double>();auto name=r.array<char>(4096);out.camera_frame.assign(name.begin(),name.end());
     out.bgr=r.mat();out.depth=r.mat();out.weight=r.mat();out.source=r.mat();out.regions=r.mat();out.labels=r.mat();auto exceptions=r.mat();
     if(!exceptions.empty()) {
-      if(exceptions.size()!=out.depth.size() || out.source.type()!=CV_8UC1 || out.source.size()!=out.depth.size())throw std::runtime_error("Cached prediction exceptions have incompatible dimensions");
-      out.prediction=out.depth.clone();for(int y=0;y<exceptions.rows;++y)for(int x=0;x<exceptions.cols;++x)if(out.source.at<uint8_t>(y,x)&1)out.prediction.at<float>(y,x)=exceptions.at<float>(y,x);
+      if(exceptions.type()!=CV_32FC1 || out.depth.type()!=CV_32FC1 || exceptions.size()!=out.depth.size() || out.source.type()!=CV_8UC1 || out.source.size()!=out.depth.size())throw std::runtime_error("Cached prediction exceptions have incompatible dimensions");
+      out.prediction=out.depth.clone();
+      for(int y=0;y<exceptions.rows;++y) {
+        auto*prediction=out.prediction.ptr<float>(y);const auto*source=out.source.ptr<uint8_t>(y);const auto*values=exceptions.ptr<float>(y);
+        for(int x=0;x<exceptions.cols;++x)if(source[x]&1)prediction[x]=values[x];
+      }
     }
     if(schema==0x324c4e4a4d4653)out.embedding_dimension=r.get<uint32_t>();
     if(out.embedding_dimension<1 || out.embedding_dimension>4096)throw std::runtime_error("Invalid cached feature dimension");

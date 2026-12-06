@@ -35,7 +35,9 @@ class VoxelMap {
     uint64_t legacy_region{},visible_frame{},semantic_frame{};bool active{true};
   };
   struct Feature {
-    std::array<float,512> mean{};float weight{},norm{},query{};
+    std::vector<float> mean;
+    explicit Feature(size_t dimension):mean(dimension,0){}
+    float weight{},norm{},query{};
     uint32_t observations{},uid{},parent{};uint64_t last_frame{};ViewSupport views;bool qualified{};
   };
   struct Reduced {
@@ -51,9 +53,9 @@ class VoxelMap {
   struct PairHash {size_t operator()(const Pair&p)const{return (uint64_t(p.first)<<32)|p.second;}};
 public:
   VoxelMap(double leaf,size_t capacity,size_t feature_capacity=100000,float cosine=.8f,float overlap=.25f,
-           FusionConfig config={})
-      :leaf_(leaf),capacity_(capacity),feature_capacity_(feature_capacity),cosine_(cosine),overlap_(overlap),config_(config) {
-    if(!std::isfinite(leaf) || leaf<=0 || !capacity || !feature_capacity ||
+           FusionConfig config={},size_t dimension=512)
+      :leaf_(leaf),capacity_(capacity),feature_capacity_(feature_capacity),cosine_(cosine),overlap_(overlap),config_(config),dimension_(dimension),query_(dimension,0) {
+    if(dimension<1 || dimension>4096 || !std::isfinite(leaf) || leaf<=0 || !capacity || !feature_capacity ||
        !std::isfinite(cosine) || cosine<0 || cosine>1 || !std::isfinite(overlap) || overlap<=0 || overlap>1 ||
        config.confirmation_views<2 || config.confirmation_views>8 || config.semantic_views<1 || config.semantic_views>8 ||
        config.candidate_ttl<1 || config.maintenance_interval<1 || !config.max_candidates || !config.max_edges ||
@@ -70,7 +72,7 @@ public:
   void integrate(const Cloud &cloud,const std::vector<uint64_t> &regions,
       const std::vector<float> &embeddings,const std::vector<float> &confidence,
       const FusionView *view=nullptr,const std::vector<Eigen::Vector3f> &normals={}) {
-    if((!regions.empty() && regions.size()!=cloud.size()) || embeddings.size()!=confidence.size()*512 ||
+    if((!regions.empty() && regions.size()!=cloud.size()) || embeddings.size()!=confidence.size()*dimension_ ||
        (!normals.empty() && normals.size()!=cloud.size()))throw std::invalid_argument("Point/region/feature dimensions do not match");
     if(view && (!view->pose.matrix().allFinite() || !std::isfinite(view->max_depth) || view->max_depth<=0 ||
        (!view->depth.empty() && (view->depth.type()!=CV_32FC1 || view->weight.type()!=CV_32FC1 || view->source.type()!=CV_8UC1 ||
@@ -151,8 +153,8 @@ public:
     std::vector<uint32_t> associations(confidence.size());std::vector<bool> update(confidence.size());
     for(size_t r=0;r<confidence.size();++r) {
       if(supports[r]<3 || !std::isfinite(confidence[r]) || confidence[r]<=0)continue;
-      const float *input=embeddings.data()+r*512;float norm=0;
-      for(int d=0;d<512;++d){if(!std::isfinite(input[d]))throw std::invalid_argument("Non-finite embedding");norm+=input[d]*input[d];}
+      const float *input=embeddings.data()+r*dimension_;float norm=0;
+      for(int d=0;d<dimension_;++d){if(!std::isfinite(input[d]))throw std::invalid_argument("Non-finite embedding");norm+=input[d]*input[d];}
       if(norm<1e-8)continue;norm=std::sqrt(norm);
       uint32_t id=0;float best=-1;std::vector<uint32_t> compatible_regions;
       for(const auto &[candidate,count]:overlaps[r]) {
@@ -169,13 +171,13 @@ public:
       if(!id) {
         if(features_.size()>=feature_capacity_) {feature_saturated_=true;continue;}
         if(next_uid_==std::numeric_limits<uint32_t>::max())throw std::runtime_error("Persistent region ID range exhausted");
-        features_.emplace_back();id=features_.size();features_.back().uid=++next_uid_;features_.back().parent=id;
+        features_.emplace_back(dimension_);id=features_.size();features_.back().uid=++next_uid_;features_.back().parent=id;
       }
       associations[r]=id;auto &feature=features_[id-1];
       bool novel=!view || feature.views.observe(view->pose.translation(),config_.view_baseline);
       if(novel && feature.last_frame!=frame_) {
         float w=std::min(confidence[r],1.f)*reliability[r]/supports[r],previous=std::min(feature.weight,32.f-w);
-        for(int d=0;d<512;++d)feature.mean[d]=(feature.mean[d]*previous+(input[d]/norm)*w)/(previous+w);
+        for(int d=0;d<dimension_;++d)feature.mean[d]=(feature.mean[d]*previous+(input[d]/norm)*w)/(previous+w);
         feature.weight=previous+w;feature.norm=0;for(float v:feature.mean)feature.norm+=v*v;feature.norm=std::sqrt(feature.norm);
         increment(feature.observations);feature.last_frame=frame_;
         feature.qualified=!view || feature.views.size>=config_.semantic_views;updateQuery(feature);
@@ -278,7 +280,8 @@ public:
     return out;
   }
   std::vector<uint64_t> regionIndices()const {std::vector<uint64_t> out;for(const auto&s:points_)if(s.active)out.push_back(root(s.point.feature_id)?root(s.point.feature_id):s.legacy_region);return out;}
-  std::vector<float> featureTable()const {std::vector<float> out;out.reserve(features_.size()*512);for(const auto&f:features_)for(float v:f.mean)out.push_back(f.norm>0?v/f.norm:0);return out;}
+  std::vector<float> featureTable()const {std::vector<float> out;out.reserve(features_.size()*dimension_);for(const auto&f:features_)for(float v:f.mean)out.push_back(f.norm>0?v/f.norm:0);return out;}
+  size_t dimension()const{return dimension_;}
   size_t featureCount()const{return features_.size();}
   size_t candidateCount()const{return candidates_.size();}
   const std::vector<uint32_t>&lastAssociations()const{return last_associations_;}
@@ -299,15 +302,15 @@ public:
   bool featureSaturated()const{return feature_saturated_;}
   bool saturated()const{return saturated_;}
   void setQuery(const std::vector<double>&embedding) {
-    if(!embedding.empty() && embedding.size()!=512)throw std::invalid_argument("query_embedding needs 512 values or an empty array");
+    if(!embedding.empty() && embedding.size()!=dimension_)throw std::invalid_argument("query_embedding dimension does not match the map encoder");
     double norm=0;for(double x:embedding){if(!std::isfinite(x))throw std::invalid_argument("Non-finite query");norm+=x*x;}
     if(!embedding.empty() && norm<1e-12)throw std::invalid_argument("Query embedding is zero");
-    query_.fill(0);for(size_t i=0;i<embedding.size();++i)query_[i]=embedding[i]/std::sqrt(norm);for(auto&f:features_)updateQuery(f);
+    std::fill(query_.begin(),query_.end(),0);for(size_t i=0;i<embedding.size();++i)query_[i]=embedding[i]/std::sqrt(norm);for(auto&f:features_)updateQuery(f);
   }
 private:
   static constexpr size_t missing=std::numeric_limits<size_t>::max();
   double leaf_;size_t capacity_,feature_capacity_,active_{};float cosine_,overlap_;FusionConfig config_;FusionStats stats_;
-  bool saturated_{},feature_saturated_{};uint64_t frame_{};uint32_t next_uid_{};std::array<float,512> query_{};
+  bool saturated_{},feature_saturated_{};uint64_t frame_{};uint32_t next_uid_{};size_t dimension_;std::vector<float> query_;
   std::unordered_map<Key,size_t,Hash> lookup_;std::unordered_map<Key,std::vector<size_t>,Hash> blocks_;
   std::unordered_map<Key,Candidate,Hash> candidates_;std::vector<Observation> points_;std::vector<size_t> free_;
   std::vector<Feature> features_;
@@ -408,13 +411,13 @@ private:
     s.point.semantic_confidence=s.weight/std::max(s.total,1e-6f);
   }
   static uint64_t dominant(const Reduced&v){uint64_t id=0;size_t count=0;for(const auto &[r,n]:v.regions)if(n>count){count=n;id=r;}return id;}
-  float dot(const Feature&f,const float*input)const {float out=0;for(int d=0;d<512;++d)out+=f.mean[d]*input[d];return f.norm>0?out/f.norm:0;}
+  float dot(const Feature&f,const float*input)const {float out=0;for(int d=0;d<dimension_;++d)out+=f.mean[d]*input[d];return f.norm>0?out/f.norm:0;}
   float featureSimilarity(uint32_t a,uint32_t b)const {const auto&f=features_[a-1];const auto&g=features_[b-1];return g.norm>0?dot(f,g.mean.data())/g.norm:0;}
-  void updateQuery(Feature&f){f.query=0;if(f.norm>0)for(int d=0;d<512;++d)f.query+=f.mean[d]*query_[d]/f.norm;}
+  void updateQuery(Feature&f){f.query=0;if(f.norm>0)for(int d=0;d<dimension_;++d)f.query+=f.mean[d]*query_[d]/f.norm;}
   void mergeFeatures(uint32_t a,uint32_t b) {
     if(features_[b-1].uid<features_[a-1].uid)std::swap(a,b);
     auto&f=features_[a-1];auto&g=features_[b-1];float wa=std::min(f.weight,16.f),wb=std::min(g.weight,16.f);
-    for(int d=0;d<512;++d)f.mean[d]=(f.mean[d]*wa+g.mean[d]*wb)/std::max(wa+wb,1e-8f);
+    for(int d=0;d<dimension_;++d)f.mean[d]=(f.mean[d]*wa+g.mean[d]*wb)/std::max(wa+wb,1e-8f);
     f.weight=wa+wb;f.norm=0;for(float x:f.mean)f.norm+=x*x;f.norm=std::sqrt(f.norm);f.observations=std::max(f.observations,g.observations);
     for(int i=0;i<g.views.size;++i)f.views.observe(g.views.positions[i].cast<double>(),config_.view_baseline);
     f.qualified=f.qualified||g.qualified;g.parent=a;retired_regions_.emplace_back(g.uid,f.uid);updateQuery(f);++stats_.merged;

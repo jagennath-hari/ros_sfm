@@ -9,6 +9,7 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl/io/pcd_io.h>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <yaml-cpp/yaml.h>
 
 namespace sfm {
 namespace {
@@ -41,6 +42,15 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     const auto depth_bundle=declare_parameter<std::string>("depth_bundle","");
     if(gpu_depth_ && (device!="cuda" || depth_bundle.empty()))throw std::invalid_argument("GPU depth requires CUDA and depth_bundle");
     const auto bundle = declare_parameter<std::string>("semantic_bundle", "");
+    if(gpu_semantics_) {
+      const auto manifest=YAML::LoadFile((std::filesystem::path(bundle)/"manifest.yaml").string());
+      if(manifest["schema_version"].as<int>()!=4)throw std::invalid_argument("Expected SigLIP 2 bundle schema 4; prepare models again");
+      embedding_dimension_=manifest["embedding_dim"].as<size_t>();embedding_model_=manifest["embedding_model"].as<std::string>();
+    }
+    rcl_interfaces::msg::ParameterDescriptor encoder_descriptor;encoder_descriptor.read_only=true;
+    if(declare_parameter<int>("embedding_dim",int(embedding_dimension_),encoder_descriptor)!=int(embedding_dimension_) ||
+       declare_parameter<std::string>("embedding_model",embedding_model_,encoder_descriptor)!=embedding_model_)
+      throw std::invalid_argument("Encoder parameters must match the prepared bundle");
     const double leaf = declare_parameter<double>("leaf_size", 0.1);
     const int capacity = declare_parameter<int>("max_voxels", 1000000);
     stride_ = declare_parameter<int>("pixel_stride", 4);
@@ -76,9 +86,9 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     const double cloud_rate=declare_parameter<double>("cloud_publish_rate",2.0);
     if(feature_capacity<1 || !std::isfinite(cloud_rate) || cloud_rate<=0 || cloud_rate>30)
       throw std::invalid_argument("Invalid feature capacity or cloud rate");
-    map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap,fusion_config_);
+    map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap,fusion_config_,embedding_dimension_);
     depth_consistency_=std::make_unique<sfm::DepthConsistency>(fusion_config_);
-    reconstruction_config_={leaf,min_depth_,max_depth_,size_t(capacity),size_t(feature_capacity),stride_,float(cosine),float(overlap),fusion_config_};
+    reconstruction_config_={leaf,min_depth_,max_depth_,size_t(capacity),size_t(feature_capacity),embedding_dimension_,stride_,float(cosine),float(overlap),fusion_config_};
     correction_enabled_=declare_parameter<bool>("enable_pose_correction",false);
     optimized_frame_=declare_parameter<std::string>("optimized_frame","map");
     const int history=declare_parameter<int>("pose_history_samples",200000);
@@ -160,6 +170,8 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
       semantic_sub_ = create_subscription<sfm_perception::Frame>("semantics/gpu", rclcpp::QoS(2).reliable(),
         [this](std::shared_ptr<const sfm_perception::Frame> frame) {
           const auto stamp = rclcpp::Time(frame->rgb->header.stamp).nanoseconds();
+          if(frame->gpu->dimension!=int(embedding_dimension_) || frame->gpu->embedding_model!=embedding_model_)
+            throw std::runtime_error("Semantic frame encoder differs from map encoder");
           semantic_frames_[stamp] = frame;
           while (semantic_frames_.size() > 2) semantic_frames_.erase(semantic_frames_.begin());
           if(gpu_depth_) {
@@ -173,7 +185,7 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
           ready_images_.add(frame->rgb);
         });
 #else
-      throw std::runtime_error("Rebuild with SFM_WITH_TENSORRT=ON for SAM 3 / CLIP semantics");
+      throw std::runtime_error("Rebuild with SFM_WITH_TENSORRT=ON for SAM 3 / SigLIP 2 semantics");
 #endif
     } else {
       if(!gpu_depth_)rgb_sub_.subscribe(this,rgb,rmw_qos_profile_sensor_data);
@@ -356,7 +368,7 @@ bool SemanticSfm::save() {
         archive.write(reinterpret_cast<const char *>(features.data()),features.size()*sizeof(float));archive.close();
         if(!archive)throw std::runtime_error("Fused feature table export failed");
         std::ofstream metadata(destination+"/features.yaml");
-        metadata << "schema_version: 5\nmap_revision: " << map_revision_ << "\npose_revision: " << applied_field_.revision << "\nembedding_dim: 512\nfeature_rows: " << feature_rows_
+        metadata << "schema_version: 6\nmap_revision: " << map_revision_ << "\npose_revision: " << applied_field_.revision << "\nembedding_dim: " << embedding_dimension_ << "\nembedding_model: " << embedding_model_ << "\nfeature_rows: " << feature_rows_
           << "\nfeature_index_field: feature_id\nindex_base: 1\nunknown_id: 0\n"
           << "storage: little-endian float32 row-major unit-normalized\n"
           << "semantic_confidence: bounded weighted temporal agreement\n"
@@ -403,7 +415,7 @@ bool SemanticSfm::save() {
         << ",\n  \"replayed_observations\": " << replayed_observations_
         << ",\n  \"regions_merged_after_correction\": " << correction_merges_
         << ",\n  \"regions_split_after_correction\": " << correction_splits_
-        << ",\n  \"embedding_dim\": " << (gpu_semantics_ ? 512 : 0) << "\n}\n";
+        << ",\n  \"embedding_dim\": " << (gpu_semantics_ ? embedding_dimension_ : 0) << "\n}\n";
       report.close();
       if (!report) throw std::runtime_error("Report export failed");
       std::filesystem::rename(staging,final);
@@ -588,6 +600,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       if(depth_weight.empty())depth_weight=cv::Mat(metric_depth.size(),CV_32FC1,cv::Scalar(1));
       if(depth_source.empty())depth_source=cv::Mat(metric_depth.size(),CV_8UC1,cv::Scalar(1));
       sfm::ObservationRecord observation;
+      observation.embedding_dimension=embedding_dimension_;
       observation.stamp=stamp;observation.original_pose=original_pose;observation.camera_frame=rgb->header.frame_id;
       observation.fx=p[0];observation.fy=p[5];observation.cx=p[2];observation.cy=p[6];
       observation.bgr=color->image;observation.depth=metric_depth;observation.weight=depth_weight;observation.source=depth_source;

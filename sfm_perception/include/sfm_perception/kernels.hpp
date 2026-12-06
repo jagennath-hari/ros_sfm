@@ -10,7 +10,7 @@ void selectMasks(const uint32_t *, const int *, float *, const float *, int, int
 void paintRegions(const float *, const int *, const float *, int, int, int, int, int,
                   uint16_t *, cudaStream_t);
 void regionBounds(const uint16_t *, int, int, int, int *, cudaStream_t);
-void clipCrops(const uint8_t *, const uint16_t *, int, int, int, int, int,
-               const int *, float *, cudaStream_t);
+void regionCrops(const uint8_t *, const uint16_t *, int, int, int, int, int,
+               const int *, int, float *, cudaStream_t);
 void normalizeFeatures(float *, int, int, cudaStream_t);
 }

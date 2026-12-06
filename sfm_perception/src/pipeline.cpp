@@ -47,18 +47,20 @@ HostFrame download(const Frame &frame) {
 struct Pipeline::Impl {
   std::filesystem::path root;
   YAML::Node manifest;
-  Engine vision,sam,clip;
+  Engine vision,sam,encoder;
   Stream stream;
   Buffer image,bounds,points,labels,masks,quality,presence,bits,areas,scores,candidate_confidence,selected,selected_count;
   std::vector<std::shared_ptr<Storage>> pool;
-  int width{},height{},size{},mask_width{},mask_height{},batch{},grid{},max_regions{},candidates{},dimension{512};
+  int width{},height{},size{},mask_width{},mask_height{},batch{},grid{},max_regions{},candidates{},dimension{},encoder_size{};
   float qt{},st{},nms{},max_fraction{};int min_area{};
   explicit Impl(const std::string &bundle):root(bundle),manifest(YAML::LoadFile((root/"manifest.yaml").string())),
     vision(root/"sam3_vision.engine"),
     sam(root/"sam3_decoder.engine",{"fpn_0","fpn_1","fpn_2","point_coords","point_labels","mask_logits","quality","object_presence"}),
-    clip(root/"clip.engine",{"embeddings"}) {
-    if(manifest["schema_version"].as<int>()!=3 || manifest["precision"].as<std::string>()!="fp16")
-      throw std::runtime_error("Expected automatic SAM3 FP16 bundle schema 3; run prepare-models");
+    encoder(root/"siglip_image.engine",{"embeddings"}) {
+    if(manifest["schema_version"].as<int>()!=4 || manifest["precision"].as<std::string>()!="fp16")
+      throw std::runtime_error("Expected SAM3/SigLIP 2 FP16 bundle schema 4; run prepare-models");
+    dimension=manifest["embedding_dim"].as<int>();encoder_size=manifest["encoder_size"].as<int>();
+    if(dimension!=768 || encoder_size!=256 || manifest["encoder_family"].as<std::string>()!="siglip2")throw std::runtime_error("Unsupported region encoder contract");
     batch=manifest["batch_size"].as<int>();grid=manifest["points_per_side"].as<int>();
     max_regions=manifest["max_regions"].as<int>();size=manifest["sam_size"].as<int>();
     mask_width=manifest["mask_width"].as<int>();mask_height=manifest["mask_height"].as<int>();
@@ -78,7 +80,7 @@ struct Pipeline::Impl {
       sam.bind(name.c_str(),vision.get(name)); // Shared encoder allocation; same CUDA stream.
     }
     sam.shape("mask_logits",{batch,3,mask_height,mask_width});sam.shape("quality",{batch,3});sam.shape("object_presence",{batch,1});
-    clip.shape("crops",{batch,3,224,224});clip.shape("embeddings",{batch,dimension});
+    encoder.shape("crops",{batch,3,encoder_size,encoder_size});encoder.shape("embeddings",{batch,dimension});
     std::vector<float> coords(grid*grid*2);std::vector<int64_t> point_labels(batch,1);
     for(int y=0;y<grid;++y)for(int x=0;x<grid;++x){int p=y*grid+x;coords[p*2]=(x+.5f)*size/grid;coords[p*2+1]=(y+.5f)*size/grid;}
     points.allocate(coords.size()*sizeof(float));labels.allocate(batch*sizeof(int64_t));
@@ -101,7 +103,7 @@ std::unique_ptr<Frame> Pipeline::infer(sensor_msgs::msg::Image::ConstSharedPtr r
     throw std::runtime_error("Expected valid bgr8 image");
   if(p.pool.empty()) {
     p.width=int(rgb->width);p.height=int(rgb->height);p.image.allocate(size_t(p.width)*p.height*3);
-    for(int i=0;i<3;++i)p.pool.push_back(std::make_shared<Storage>(p.width,p.height,p.max_regions,p.dimension));
+    for(int i=0;i<3;++i){auto slot=std::make_shared<Storage>(p.width,p.height,p.max_regions,p.dimension);slot->embedding_model=p.manifest["embedding_model"].as<std::string>();p.pool.push_back(std::move(slot));}
   }
   if(int(rgb->width)!=p.width || int(rgb->height)!=p.height)throw std::runtime_error("Image dimensions changed");
   std::shared_ptr<Storage> slot;
@@ -136,8 +138,8 @@ std::unique_ptr<Frame> Pipeline::infer(sensor_msgs::msg::Image::ConstSharedPtr r
   if(slot->count) {
     regionBounds(slot->regions,p.width,p.height,p.max_regions,p.bounds.as<int>(),s);
     for(int r=0;r<slot->count;r+=p.batch) {
-      clipCrops(device_rgb,slot->regions,p.width,p.height,slot->count,p.batch,r,p.bounds.as<int>(),static_cast<float *>(p.clip.get("crops")),s);
-      p.clip.bind("embeddings",slot->embeddings+size_t(r)*p.dimension);p.clip.enqueue(s);
+      regionCrops(device_rgb,slot->regions,p.width,p.height,slot->count,p.batch,r,p.bounds.as<int>(),p.encoder_size,static_cast<float *>(p.encoder.get("crops")),s);
+      p.encoder.bind("embeddings",slot->embeddings+size_t(r)*p.dimension);p.encoder.enqueue(s);
     }
     normalizeFeatures(slot->embeddings,slot->count,p.dimension,s);
   }
@@ -151,7 +153,7 @@ void rclcpp::TypeAdapter<sfm_perception::Frame,sfm_perception::msg::SemanticFram
     const custom_type &source,ros_message_type &destination) {
   auto host=sfm_perception::download(source);
   destination.header=source.rgb->header;destination.width=source.gpu->width;destination.height=source.gpu->height;
-  destination.region_count=source.gpu->count;destination.embedding_dim=source.gpu->dimension;
+  destination.embedding_model=source.gpu->embedding_model;destination.region_count=source.gpu->count;destination.embedding_dim=source.gpu->dimension;
   const auto *regions=host.regions.ptr<uint16_t>();destination.regions.assign(regions,regions+host.regions.total());
   destination.embeddings=std::move(host.embeddings);destination.confidence=std::move(host.confidence);
 }

@@ -91,7 +91,7 @@ Use `--depth-source input` to retain the earlier sparse-depth pipeline. See
 Predicted geometry now requires multi-view confirmation. Persistent regions,
 proximity edges and conservative merges are described in the
 [surface fusion and scene graph guide](sfm/FUSION.md).
-GPU runs use pretrained **SAM3-LiteText-S1-16 + OpenCLIP with TensorRT FP16**.
+GPU runs use pretrained **SAM3-LiteText-S1-16 + SigLIP 2 with TensorRT FP16**.
 Automatic point-grid masks require no semantic class list. The mapper fuses region
 embeddings across geometrically consistent observations, keeping compact feature
 references in one map cloud. The first run
@@ -130,7 +130,7 @@ See [version selection and driver requirements](docker/README.md#configuration).
 | `docker/Dockerfile.base` | Pinned NVIDIA TensorRT base + PyTorch; runtime and development stages |
 | `docker/Dockerfile.ros2` | Jazzy runtime dependencies and separate ROS build dependencies |
 | `docker/Dockerfile.slam` | Build the pinned upstream LiDAR SLAM components; collect their runtime libraries |
-| `docker/Dockerfile.models` | Install pinned LiteText/OpenCLIP export tooling; no checkpoint downloads during build |
+| `docker/Dockerfile.models` | Install pinned LiteText/SigLIP 2 export tooling; no checkpoint downloads during build |
 | `docker/Dockerfile` | Compile the application in `builder`; copy its installed workspace into `runtime` |
 | `docker/docker-bake.hcl` | Connect stages across files and load `ros-sfm:jazzy-cuda` locally |
 | `run.sh` | Build, mount inputs/outputs, select CPU/GPU, and start the system |
@@ -242,7 +242,7 @@ An existing output directory is refused. The default is a new timestamped
 subdirectory under `output/`. Forced termination does not export results.
 
 The direct mapper defaults to geometry with label 0. The GPU launcher configures
-the composed SAM3-LiteText/OpenCLIP path automatically. For the optional earlier
+the composed SAM3-LiteText/SigLIP 2 path automatically. For the optional earlier
 TorchScript backend, pass `--model /path/to/weights.pt` to `run.sh`.
 The TorchScript model must accept RGB float tensors `[1,3,H,W]`, normalized by
 ImageNet mean/std, and return a logits tensor `[1,C,H,W]` with up to 256 classes.

@@ -36,7 +36,7 @@ public:
         // has completed before this runs. Stop accepting queued source images.
         subscription_.reset(); depth_subscription_.reset(); response->success=true; response->message="Semantic inference stopped";
       });
-    RCLCPP_INFO(get_logger(),"SAM3-LiteText + OpenCLIP FP16 ready; shared CUDA pool, ROS intra-process transport");
+    RCLCPP_INFO(get_logger(),"SAM3-LiteText + SigLIP 2 FP16 ready; shared CUDA pool, ROS intra-process transport");
   }
 private:
   std::unique_ptr<Pipeline> pipeline_;

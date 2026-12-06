@@ -24,6 +24,7 @@
   <depend>libpcl-all-dev</depend>
   <depend>libopencv-dev</depend>
   <depend>zlib</depend>
+  <depend>yaml-cpp</depend>
   <exec_depend>rosidl_default_runtime</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>

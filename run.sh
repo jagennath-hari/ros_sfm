@@ -20,7 +20,7 @@ CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
   --no-build        Reuse the local image (default: build before running)
   --bag PATH        Replay a prepared ROS 2 bag after the mapper is ready
   --model PATH      Mount TorchScript segmentation weights read-only
-  --baseline        Run RGB geometry without SAM3-LiteText / OpenCLIP
+  --baseline        Run RGB geometry without SAM3-LiteText / SigLIP 2
   --semantic-config PATH  Automatic mask proposal settings YAML
   --depth-source MODE  auto, input, or depthpro2 (auto: dense depth for the GPU demo)
   --depth-config PATH  Depth Pro 2 dimensions/history/reliability YAML
@@ -51,7 +51,7 @@ Requires Docker with Buildx/Bake. GPU execution requires a working NVIDIA
 host driver and NVIDIA Container Toolkit. No host ROS installation is needed.
 All container processes use Cyclone DDS, with a bundled large-message profile.
 Compilation uses nproc compiler jobs by default; set BUILD_JOBS=N to override.
-GPU demos use SAM3-LiteText + OpenCLIP and causal Depth Pro 2 FP16 by default.
+GPU demos use SAM3-LiteText + SigLIP 2 and causal Depth Pro 2 FP16 by default.
 --depth-source input preserves supplied sparse/RGB-D depth.
 First launch downloads pinned weights, exports FP16 ONNX and builds engines on
 your GPU; later runs reuse verified cached assets. The checkpoints are public:
@@ -122,8 +122,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 semantics=baseline
-if [[ "$device" == cuda && "$baseline" == false && -z "$model_path" ]]; then semantics=sam3-clip; fi
-if [[ -n "$semantic_config_path" && "$semantics" != sam3-clip ]]; then fail '--semantic-config requires GPU SAM3-LiteText / OpenCLIP mode'; fi
+if [[ "$device" == cuda && "$baseline" == false && -z "$model_path" ]]; then semantics=sam3-siglip2; fi
+if [[ -n "$semantic_config_path" && "$semantics" != sam3-siglip2 ]]; then fail '--semantic-config requires GPU SAM3-LiteText / SigLIP 2 mode'; fi
 [[ "$depth_source" == auto || "$depth_source" == input || "$depth_source" == depthpro2 ]] || fail '--depth-source must be auto, input, or depthpro2'
 if [[ "$device" == cpu ]]; then
   [[ "$depth_source" != depthpro2 ]] || fail 'Depth Pro 2 TensorRT requires GPU mode'
@@ -133,7 +133,7 @@ if [[ -n "$depth_config_path" ]]; then
   [[ "$depth_source" != input ]] || fail '--depth-config requires Depth Pro 2 mode'
   depth_source=depthpro2
 fi
-if [[ "$action" == prepare-models && ( "$device" != cuda || ( "$semantics" != sam3-clip && "$depth_source" == input ) ) ]]; then fail 'No GPU model backend selected for preparation'; fi
+if [[ "$action" == prepare-models && ( "$device" != cuda || ( "$semantics" != sam3-siglip2 && "$depth_source" == input ) ) ]]; then fail 'No GPU model backend selected for preparation'; fi
 if [[ "$build" == true && "$build_jobs" != auto && ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
   fail 'BUILD_JOBS must be auto or a positive integer'
 fi
@@ -285,7 +285,7 @@ if [[ "$action" == smoke ]]; then
   run_command+=(--network none "$image" ros2 run sfm smoke_test.py --millimetres --with-model --device "$device")
 else
   run_command+=(--network host --ipc host)
-  if [[ "$semantics" == sam3-clip || ( "$device" == cuda && "$depth_source" != input ) ]]; then
+  if [[ "$semantics" == sam3-siglip2 || ( "$device" == cuda && "$depth_source" != input ) ]]; then
     if [[ "$dry_run" == false ]]; then mkdir -p -- "$model_cache"; fi
     run_command+=(--mount "type=bind,source=$model_cache,target=/models/cache")
     if [[ -n "$semantic_config_path" ]]; then
@@ -312,7 +312,7 @@ else
   fi
   if [[ "$action" == prepare-models ]]; then
     run_command+=("$image" sfm-prepare-assets --cache /models/cache)
-    if [[ "$semantics" != sam3-clip ]]; then run_command+=(--skip-semantics); fi
+    if [[ "$semantics" != sam3-siglip2 ]]; then run_command+=(--skip-semantics); fi
     if [[ "$depth_source" == input ]]; then run_command+=(--skip-depth); fi
     if [[ -n "$semantic_config_path" ]]; then run_command+=(--semantic-config /config/semantic-automatic.yaml); fi
     if [[ -n "$depth_config_path" ]]; then run_command+=(--depth-config /config/depth.yaml); fi

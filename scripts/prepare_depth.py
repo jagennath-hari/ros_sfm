@@ -4,6 +4,8 @@ import argparse
 import fcntl
 import importlib.machinery
 import importlib.util
+import inspect
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -65,7 +67,10 @@ def identity(config):
             'architecture': {n: config[n] for n in ('model', 'width', 'height', 'window')},
             'preparer_sha256': common.digest(__file__),
             'exporter_sha256': common.digest(Path(__file__).with_name('depth_export.py')),
-            'builder_sha256': common.digest(helper),
+            # Depth uses only cache utilities from the semantic preparer.
+            # Changing its region encoder must not invalidate depth assets.
+            'builder_sha256': hashlib.sha256(''.join(inspect.getsource(getattr(common,name))
+                for name in ('digest','key','valid','write_manifest')).encode()).hexdigest(),
             'packages': {n: importlib.metadata.version(n) for n in ('torch', 'timm', 'onnx', 'onnxruntime')}}
 
 
@@ -245,11 +250,11 @@ def prepare(cache, config):
     selections = cache/'depth-selections';selections.mkdir(parents=True, exist_ok=True)
     selection = selections/(common.key({'export': export_identity, 'gpu': gpu})+'.json')
     try:
-        name = json.loads(selection.read_text())['bundle']
+        saved = json.loads(selection.read_text());name = saved['bundle']
         bundle = (cache/'depth-engines'/name).resolve()
         if bundle.parent == (cache/'depth-engines').resolve() and common.valid(bundle, 'manifest.yaml'):
             manifest = yaml.safe_load((bundle/'manifest.yaml').read_text())
-            if manifest.get('export_identity') == export_identity and manifest.get('gpu') == gpu:
+            if (manifest.get('export_identity') == export_identity or saved.get('export_identity') == export_identity) and manifest.get('gpu') == gpu:
                 print('Reusing verified causal Depth Pro 2 FP16 engine; skipping download/export/build.', flush=True)
                 return configured(bundle, config)
     except (OSError, KeyError, TypeError, ValueError):
@@ -285,7 +290,7 @@ def prepare(cache, config):
             if bundle.exists(): shutil.rmtree(bundle)
             shutil.move(str(work), str(bundle))
     with tempfile.NamedTemporaryFile(mode='w', dir=selections, delete=False) as output:
-        json.dump({'bundle': bundle.name}, output);temporary=Path(output.name)
+        json.dump({'bundle': bundle.name,'export_identity':export_identity}, output);temporary=Path(output.name)
     os.replace(temporary, selection)
     return configured(bundle, config)
 

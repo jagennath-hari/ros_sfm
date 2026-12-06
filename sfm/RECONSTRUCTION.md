@@ -44,7 +44,7 @@ Replay decodes one observation at a time. The byte budget defaults to 64 GiB of
 compressed records. Reaching it or failing a cache write stops the run visibly;
 the mapper does not silently discard observations needed for correction.
 The cache contains processed observations, so replay never reruns TensorRT,
-SAM/CLIP or TorchScript inference.
+SAM/SigLIP 2 or TorchScript inference.
 
 ## Reconstruction and identities
 

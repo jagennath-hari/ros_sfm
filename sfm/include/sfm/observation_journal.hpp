@@ -13,6 +13,7 @@
 
 namespace sfm {
 struct ObservationRecord {
+  uint32_t embedding_dimension{512};
   int64_t stamp{};Eigen::Isometry3d original_pose{Eigen::Isometry3d::Identity()};
   double fx{},fy{},cx{},cy{};std::string camera_frame;
   cv::Mat bgr,depth,weight,source,prediction,regions,labels;
@@ -53,7 +54,7 @@ public:
   uint64_t bytes()const{return bytes_;}
   const auto&directory()const{return directory_;}
   void append(const ObservationRecord&record) {
-    if(record.camera_frame.size()>4096 || record.confidence.size()>4096 || record.embeddings.size()!=record.confidence.size()*512 ||
+    if(record.camera_frame.size()>4096 || record.confidence.size()>4096 || record.embedding_dimension<1 || record.embedding_dimension>4096 || record.embeddings.size()!=record.confidence.size()*record.embedding_dimension ||
        record.prior_regions.size()!=record.confidence.size() || (!entries_.empty() && record.stamp<=entries_.back().stamp))
       throw std::invalid_argument("Observation metadata exceeds the cache schema or timestamps do not increase");
     for(const auto&mat:{record.bgr,record.depth,record.weight,record.source,record.prediction,record.regions,record.labels})
@@ -71,11 +72,11 @@ public:
       for(int y=0;y<exceptions.rows;++y)for(int x=0;x<exceptions.cols;++x)if(record.source.at<uint8_t>(y,x)&1)
         exceptions.at<float>(y,x)=record.prediction.at<float>(y,x);
     }
-    w.mat(exceptions);w.array(record.embeddings.data(),record.embeddings.size());w.array(record.confidence.data(),record.confidence.size());w.array(record.prior_regions.data(),record.prior_regions.size());
+    w.mat(exceptions);w.put(record.embedding_dimension);w.array(record.embeddings.data(),record.embeddings.size());w.array(record.confidence.data(),record.confidence.size());w.array(record.prior_regions.data(),record.prior_regions.size());
     if(w.data.size()>256u<<20)throw std::runtime_error("Observation exceeds the 256 MiB record limit");
     uLongf compressed_size=compressBound(w.data.size());std::vector<uint8_t> compressed(compressed_size);
     if(compress2(compressed.data(),&compressed_size,w.data.data(),w.data.size(),Z_BEST_SPEED)!=Z_OK)throw std::runtime_error("Cannot compress observation");
-    Writer header;header.put(uint64_t(0x314c4e4a4d4653));header.put(uint64_t(w.data.size()));header.put(uint64_t(compressed_size));
+    Writer header;header.put(uint64_t(0x324c4e4a4d4653));header.put(uint64_t(w.data.size()));header.put(uint64_t(compressed_size));
     header.put(uint32_t(crc32(0,w.data.data(),w.data.size())));
     uint64_t size=header.data.size()+compressed_size;
     if(size>maximum_-bytes_)throw std::runtime_error("Observation cache byte budget exceeded; increase observation_cache_gib");
@@ -92,7 +93,7 @@ public:
     using namespace journal_detail;std::ifstream input(entry.path,std::ios::binary|std::ios::ate);
     if(!input || input.tellg()<28 || uint64_t(input.tellg())>300u<<20)throw std::runtime_error("Invalid observation cache file");
     auto size=size_t(input.tellg());input.seekg(0);std::vector<uint8_t> file(size);input.read(reinterpret_cast<char*>(file.data()),size);if(!input)throw std::runtime_error("Cannot read observation cache");
-    Reader header{file};if(header.get<uint64_t>()!=0x314c4e4a4d4653)throw std::runtime_error("Unsupported observation cache schema");
+    Reader header{file};auto schema=header.get<uint64_t>();if(schema!=0x314c4e4a4d4653 && schema!=0x324c4e4a4d4653)throw std::runtime_error("Unsupported observation cache schema");
     auto raw=header.get<uint64_t>(),compressed=header.get<uint64_t>();auto checksum=header.get<uint32_t>();
     if(raw>256u<<20 || compressed!=file.size()-header.offset)throw std::runtime_error("Invalid compressed observation size");
     std::vector<uint8_t> data(raw);uLongf length=raw;
@@ -104,8 +105,10 @@ public:
       if(exceptions.size()!=out.depth.size() || out.source.type()!=CV_8UC1 || out.source.size()!=out.depth.size())throw std::runtime_error("Cached prediction exceptions have incompatible dimensions");
       out.prediction=out.depth.clone();for(int y=0;y<exceptions.rows;++y)for(int x=0;x<exceptions.cols;++x)if(out.source.at<uint8_t>(y,x)&1)out.prediction.at<float>(y,x)=exceptions.at<float>(y,x);
     }
-    out.embeddings=r.array<float>(512*4096);out.confidence=r.array<float>(4096);out.prior_regions=r.array<uint32_t>(4096);
-    if(r.offset!=data.size() || out.stamp!=entry.stamp || !out.original_pose.matrix().allFinite())throw std::runtime_error("Invalid cached observation metadata");
+    if(schema==0x324c4e4a4d4653)out.embedding_dimension=r.get<uint32_t>();
+    if(out.embedding_dimension<1 || out.embedding_dimension>4096)throw std::runtime_error("Invalid cached feature dimension");
+    out.embeddings=r.array<float>(size_t(out.embedding_dimension)*4096);out.confidence=r.array<float>(4096);out.prior_regions=r.array<uint32_t>(4096);
+    if(out.embeddings.size()!=out.confidence.size()*out.embedding_dimension || out.prior_regions.size()!=out.confidence.size() || r.offset!=data.size() || out.stamp!=entry.stamp || !out.original_pose.matrix().allFinite())throw std::runtime_error("Invalid cached observation metadata");
     return out;
   }
 };

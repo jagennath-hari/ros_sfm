@@ -145,7 +145,7 @@ camera trigger delay. The demo therefore sets `camera_time_offset: 0`.
 
 The first run of each trial must verify the camera/LiDAR overlay and output
 coverage before any accuracy or reproducibility claim. GPU runs prepare and
-reuse the same SAM3-LiteText/OpenCLIP engines across trials; `--baseline` disables
+reuse the same SAM3-LiteText/SigLIP 2 engines across trials; `--baseline` disables
 semantic inference. The semantic map stores region identities and features,
 rather than requiring a fixed class list.
 

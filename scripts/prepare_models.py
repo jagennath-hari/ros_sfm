@@ -22,8 +22,8 @@ SAM_CHECKPOINT = 'sam3_litetext/efficient_sam3_image_encoder_mobileclip_s1_ctx16
 SAM_CHECKSUM = 'ce5fb039e09fce067e11825a68a27fcdab114c9fd74e0d9e1782724c0073a43d'
 SAM_SOURCE_REVISION = 'bd0936c788fed8d51fa799437f05abd97b401b06'
 SAM_REVISION = '85b05896928f974e308f889d7ccb2eefc069de98'
-CLIP_REPO = 'laion/CLIP-ViT-B-16-laion2B-s34B-b88K'
-CLIP_REVISION = '7288da5a0d6f0b51c4a2b27c624837a9236d0112'
+from siglip2_export import REPO as ENCODER_REPO, REVISION as ENCODER_REVISION, MODEL_ID
+MODEL_NAMES = ('sam3_vision', 'sam3_decoder', 'siglip_image', 'siglip_text')
 TRT_VERSION = '11.4.0.106'
 
 
@@ -40,22 +40,24 @@ def key(value):
 
 
 def export_identity(config):
-    return {'schema_version': 3, 'architecture': {'batch_size': config['batch_size']}, 'sam_repo': SAM_REPO,
+    return {'schema_version': 4, 'architecture': {'batch_size': config['batch_size']}, 'sam_repo': SAM_REPO,
             'sam_revision': SAM_REVISION, 'sam_checkpoint_sha256': SAM_CHECKSUM,
             'sam_source_revision': SAM_SOURCE_REVISION,
-            'clip_revision': CLIP_REVISION, 'precision': 'fp16',
+            'encoder_repo': ENCODER_REPO, 'encoder_revision': ENCODER_REVISION, 'precision': 'fp16',
             'preparer_sha256': digest(__file__),
             'adapter_sha256': digest(Path(__file__).with_name('litetext_export.py')),
+            'encoder_adapter_sha256': digest(Path(__file__).with_name('siglip2_export.py')),
             'packages': {p: importlib.metadata.version(p) for p in
-                         ('torch', 'open_clip_torch', 'timm', 'onnx', 'onnxruntime')}}
+                         ('torch', 'transformers', 'timm', 'onnx', 'onnxruntime')}}
 
 
 def deployment_assets(directory):
     required = []
-    for model in ('sam3_vision', 'sam3_decoder', 'clip'):
+    for model in MODEL_NAMES:
         required += [f'{model}.onnx', f'{model}_reference.npz']
         if (directory / f'{model}.weights').exists():
             required.append(f'{model}.weights')
+    required += [str(p.relative_to(directory)) for p in (directory/'tokenizer').rglob('*') if p.is_file()]
     return required
 
 
@@ -79,52 +81,49 @@ def write_manifest(directory, name, metadata, files=None):
     (directory / name).write_text(yaml.safe_dump(metadata, sort_keys=False))
 
 
-def export_models(destination, config):
-    import numpy as np
-    import torch
-    import open_clip
+def reusable_sam(cache, destination, config):
+    """Reuse verified SAM exports from the old CLIP bundle when its adapter matches."""
+    import yaml
+    for path in sorted((cache/'assets').glob('*/assets.yaml')):
+        try:
+            saved = yaml.safe_load(path.read_text()); identity = saved['export_identity']
+            if (saved['sam_checkpoint_sha256'] != SAM_CHECKSUM or saved['sam_source_revision'] != SAM_SOURCE_REVISION or
+                saved['batch_size'] != config['batch_size'] or saved['precision'] != 'fp16' or
+                identity['adapter_sha256'] != digest(Path(__file__).with_name('litetext_export.py')) or
+                any(identity['packages'][name] != importlib.metadata.version(name) for name in ('torch','timm','onnx','onnxruntime'))):
+                continue
+            names = [name for name in saved['files'] if name.startswith('sam3_')]
+            needed = {f'{name}{suffix}' for name in ('sam3_vision','sam3_decoder') for suffix in ('.onnx','_reference.npz')}
+            if not needed.issubset(names) or any(digest(path.parent/name)!=saved['files'][name] for name in names):
+                continue
+            for name in names: os.link(path.parent/name,destination/name)
+            print('Reusing verified SAM3 FP16 ONNX assets; only the region encoder changes.',flush=True)
+            return {name:saved[name] for name in ('sam_variant','sam_size','fpn_shapes','mask_height','mask_width',
+                    'masks_per_point','proposal_mode','checkpoint_parameter_coverage')}
+        except (OSError,KeyError,TypeError,ValueError,yaml.YAMLError):
+            continue
+    return None
+
+
+def export_models(destination, config, cache):
     from huggingface_hub import hf_hub_download
-    from litetext_export import export_automatic_sam
-
-    print('Checking/downloading pinned public SAM3-LiteText weights (about 2.3 GB).', flush=True)
-    checkpoint = hf_hub_download(SAM_REPO, SAM_CHECKPOINT, revision=SAM_REVISION, token=False)
-    if digest(checkpoint) != SAM_CHECKSUM:
-        raise RuntimeError('Public LiteText checkpoint checksum mismatch')
-    metadata = {'schema_version': 3, 'precision': 'fp16', 'batch_size': config['batch_size'],
-                'sam_repo': SAM_REPO, 'sam_revision': SAM_REVISION,
-                'sam_checkpoint': SAM_CHECKPOINT, 'sam_checkpoint_sha256': SAM_CHECKSUM,
-                'sam_source_revision': SAM_SOURCE_REVISION,
-                'clip_repo': CLIP_REPO, 'clip_revision': CLIP_REVISION,
-                'embedding_dim': 512,
-                'region_policy': 'automatic point proposals, quality/stability filtering and mask IoU NMS',
-                'crop_policy': 'masked bounding box, square black padding, bilinear resize to 224'}
-    metadata.update(export_automatic_sam(checkpoint, destination, config['batch_size']))
-
-    print('Loading pinned OpenCLIP ViT-B-16 checkpoint.', flush=True)
-    checkpoint = hf_hub_download(CLIP_REPO, 'open_clip_model.safetensors', revision=CLIP_REVISION, token=False)
-    clip, _, _ = open_clip.create_model_and_transforms('ViT-B-16', pretrained=checkpoint,
-                                                     precision='fp32', device='cpu', force_quick_gelu=False)
-    clip.eval()
-    clip.requires_grad_(False)
-    class ClipExport(torch.nn.Module):
-        def __init__(self, model):
-            super().__init__()
-            self.visual = model.visual
-
-        def forward(self, crops):
-            return self.visual(crops).float()
-
-    clip_wrapper = ClipExport(clip).eval()
-    generator = torch.Generator().manual_seed(42)
-    crops = torch.randn(config['batch_size'], 3, 224, 224, generator=generator)
-    with torch.inference_mode():
-        reference = clip_wrapper(crops)
-    torch.onnx.export(clip_wrapper, (crops,), str(destination / 'clip.fp32.onnx'),
-                      input_names=['crops'], output_names=['embeddings'], dynamo=False,
-                      opset_version=20, external_data=True)
-    np.savez(destination / 'clip_reference.npz', crops=crops.numpy(), embeddings=reference.numpy())
-    del clip_wrapper, clip, reference
-
+    from siglip2_export import export_siglip
+    metadata = {'schema_version':4, 'precision':'fp16', 'batch_size':config['batch_size'],
+                'sam_repo':SAM_REPO, 'sam_revision':SAM_REVISION,
+                'sam_checkpoint':SAM_CHECKPOINT, 'sam_checkpoint_sha256':SAM_CHECKSUM,
+                'sam_source_revision':SAM_SOURCE_REVISION,
+                'region_policy':'automatic point proposals, quality/stability filtering and mask IoU NMS',
+                'crop_policy':'masked bounding box, square black padding, CUDA bilinear resize to 256; RGB normalized with mean/std 0.5'}
+    sam = reusable_sam(cache,destination,config)
+    if sam is None:
+        from litetext_export import export_automatic_sam
+        print('Checking/downloading pinned public SAM3-LiteText weights.',flush=True)
+        checkpoint=hf_hub_download(SAM_REPO,SAM_CHECKPOINT,revision=SAM_REVISION,token=False)
+        if digest(checkpoint)!=SAM_CHECKSUM:raise RuntimeError('Public LiteText checkpoint checksum mismatch')
+        sam=export_automatic_sam(checkpoint,destination,config['batch_size'])
+    metadata.update(sam)
+    print('Preparing pinned Google SigLIP 2 image and text encoders.',flush=True)
+    metadata.update(export_siglip(destination,config['batch_size']))
     convert_models_to_fp16(destination)
     return metadata
 
@@ -137,9 +136,10 @@ def convert_models_to_fp16(destination):
     # TensorRT 11 uses strong typing. Type inference is essential: the converter
     # needs intermediate value_info to insert FP32 boundary casts for blocked
     # operators such as LayerNormalization, including their scale/bias inputs.
-    for name in ('sam3_vision', 'sam3_decoder', 'clip'):
-        print(f'Converting {name} network weights/operators to FP16.', flush=True)
+    for name in MODEL_NAMES:
         source = destination / f'{name}.fp32.onnx'
+        if not source.exists():continue  # Already verified/reused FP16 SAM assets.
+        print(f'Converting {name} network weights/operators to FP16.', flush=True)
         graph = onnx.load(str(source), load_external_data=True)
         protected = [node.name for node in graph.graph.node if 'context_module' in node.name]
         graph = convert_float_to_float16(graph, keep_io_types=True, disable_shape_infer=False,
@@ -231,7 +231,7 @@ def verify_engine(engine_path, fixture_path):
                 np.linalg.norm(actual, axis=-1) * np.linalg.norm(reference, axis=-1), 1e-12)
             metrics['minimum_embedding_cosine'] = float(cosine.min())
             if cosine.min() < .99:
-                raise RuntimeError(f'CLIP FP16/reference embedding cosine {cosine.min():.6g} is below 0.99')
+                raise RuntimeError(f'Encoder FP16/reference embedding cosine {cosine.min():.6g} is below 0.99')
         elif name in ('semantic_logits', 'mask_logits'):
             probability = lambda x: 1 / (1 + np.exp(-np.clip(x, -80, 80)))
             error = np.abs(probability(actual) - probability(reference))
@@ -276,8 +276,8 @@ def prepare(cache, config):
         bundle = (cache / 'engines' / saved['bundle']).resolve()
         if bundle.parent == (cache / 'engines').resolve() and valid(bundle, 'manifest.yaml'):
             manifest = yaml.safe_load((bundle / 'manifest.yaml').read_text())
-            if (manifest.get('schema_version') == 3 and manifest.get('gpu') == gpu and
-                    manifest.get('export_identity') == identity and manifest.get('precision') == 'fp16'):
+            if (manifest.get('schema_version') == 4 and manifest.get('gpu') == gpu and
+                    (manifest.get('export_identity') == identity or saved.get('export_identity') == identity) and manifest.get('precision') == 'fp16'):
                 print('Reusing cached FP16 TensorRT engines; skipping download, export and conversion.', flush=True)
                 return configured_bundle(bundle, config)
     except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
@@ -314,7 +314,7 @@ def prepare(cache, config):
         with tempfile.TemporaryDirectory(prefix='engine-', dir=bundle.parent) as staging:
             directory = Path(staging)
             verification = {}
-            for name in ('sam3_vision', 'sam3_decoder', 'clip'):
+            for name in MODEL_NAMES:
                 model_key = key({'gpu': gpu, 'workspace_bytes': 4 << 30,
                                  'files': {k: v for k, v in metadata['files'].items() if k.startswith(name)}})
                 compiled = cache / 'compiled' / model_key
@@ -332,6 +332,7 @@ def prepare(cache, config):
                     print(f'Reusing compatible {name} FP16 engine.', flush=True)
                 verification[name] = yaml.safe_load((compiled/'verification.yaml').read_text())['metrics']
                 os.link(compiled/'model.engine', directory/f'{name}.engine')
+            shutil.copytree(assets/'tokenizer',directory/'tokenizer')
             metadata.pop('files', None)
             write_manifest(directory, 'manifest.yaml', {**metadata, 'gpu': gpu,
                            'verification': verification,
@@ -342,7 +343,7 @@ def prepare(cache, config):
     # Publish the selection only after engines, checksums and numerical checks
     # have completed. Failed or interrupted preparation never becomes reusable.
     with tempfile.NamedTemporaryFile(mode='w', prefix='.selection-', dir=selections, delete=False) as temporary:
-        temporary.write(json.dumps({'bundle': bundle.name}) + '\n')
+        temporary.write(json.dumps({'bundle': bundle.name, 'export_identity': identity}) + '\n')
         selection_temp = Path(temporary.name)
     try:
         os.replace(selection_temp, selection)
@@ -359,8 +360,11 @@ def configured_bundle(bundle, config):
     if not valid(target, 'manifest.yaml'):
         with tempfile.TemporaryDirectory(prefix='config-', dir=target.parent) as temporary:
             staging = Path(temporary)
-            for name in ('sam3_vision.engine', 'sam3_decoder.engine', 'clip.engine'):
+            for name in [model+'.engine' for model in MODEL_NAMES]:
                 (staging/name).symlink_to(os.path.relpath(bundle/name, staging))
+            (staging/'tokenizer').mkdir()
+            for source in (bundle/'tokenizer').iterdir():
+                (staging/'tokenizer'/source.name).symlink_to(os.path.relpath(source,staging/'tokenizer'))
             metadata = yaml.safe_load((bundle/'manifest.yaml').read_text())
             metadata.pop('files', None)
             write_manifest(staging, 'manifest.yaml', {**metadata, **config})
@@ -399,7 +403,7 @@ def main():
     os.environ.setdefault('HF_HOME', str(cache / 'huggingface'))
     if args.export_assets:
         destination = Path(args.export_assets)
-        metadata = export_models(destination, config)
+        metadata = export_models(destination, config, cache)
         (destination / '_export_metadata.yaml').write_text(yaml.safe_dump(metadata, sort_keys=False))
         return
     # Protect concurrent launches sharing the cache.

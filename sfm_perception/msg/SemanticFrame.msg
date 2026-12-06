@@ -4,6 +4,7 @@ std_msgs/Header header
 uint32 width
 uint32 height
 uint32 region_count
+string embedding_model
 uint32 embedding_dim
 uint16[] regions
 float32[] embeddings

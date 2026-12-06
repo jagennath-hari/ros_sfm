@@ -20,6 +20,7 @@ struct Storage {
   Storage(const Storage &) = delete;
   Storage &operator=(const Storage &) = delete;
   int width, height, capacity, count, dimension;
+  std::string embedding_model;
   uint16_t *regions{};
   float *embeddings{}, *confidence{};
   cudaEvent_t ready{};

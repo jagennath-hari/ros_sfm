@@ -39,20 +39,18 @@ __global__ void boundsKernel(const uint16_t *regions, int w, int h, int *bounds)
     atomicMax(bounds+4*r+2,x); atomicMax(bounds+4*r+3,y); }
 }
 __global__ void cropKernel(const uint8_t *src, const uint16_t *regions, int w, int h,
-                           const int *bounds, int count, int offset, float *dst) {
+                           const int *bounds, int count, int offset, int size, float *dst) {
   int x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
   int batch=blockIdx.z, r=batch+offset;
-  if (x>=224 || y>=224) return;
+  if (x>=size || y>=size) return;
   int x0=bounds[4*r], y0=bounds[4*r+1], bw=bounds[4*r+2]-x0+1, bh=bounds[4*r+3]-y0+1;
   int side=max(bw,bh), ox=(side-bw)/2, oy=(side-bh)/2;
-  float sx=(x+.5f)*side/224-.5f-ox, sy=(y+.5f)*side/224-.5f-oy;
-  const float mean[3]={.48145466f,.4578275f,.40821073f};
-  const float stddev[3]={.26862954f,.26130258f,.27577711f};
+  float sx=(x+.5f)*side/size-.5f-ox, sy=(y+.5f)*side/size-.5f-oy;
   for (int c=0;c<3;++c) {
     float value=0;
     if (r<count && bw>0 && bh>0 && sx>=0 && sx<bw && sy>=0 && sy<bh)
       value=sample(src,w,h,x0+sx,y0+sy,c,regions,r+1);
-    dst[(batch*3+c)*224*224+y*224+x]=(value-mean[c])/stddev[c];
+    dst[(batch*3+c)*size*size+y*size+x]=(value-.5f)/.5f;
   }
 }
 // One block per region. All 256 threads participate in every barrier, including
@@ -172,13 +170,13 @@ void regionBounds(const uint16_t *regions,int w,int h,int n,int *bounds,cudaStre
   boundsKernel<<<dim3((w+15)/16,(h+15)/16),dim3(16,16),0,s>>>(regions,w,h,bounds);
   check(cudaGetLastError(),"region bounds kernel");
 }
-void clipCrops(const uint8_t *src,const uint16_t *regions,int w,int h,int count,int batch,int offset,
-               const int *bounds,float *dst,cudaStream_t s) {
-  cropKernel<<<dim3(14,14,batch),dim3(16,16),0,s>>>(src,regions,w,h,bounds,count,offset,dst);
-  check(cudaGetLastError(),"masked CLIP crop kernel");
+void regionCrops(const uint8_t *src,const uint16_t *regions,int w,int h,int count,int batch,int offset,
+               const int *bounds,int size,float *dst,cudaStream_t s) {
+  cropKernel<<<dim3((size+15)/16,(size+15)/16,batch),dim3(16,16),0,s>>>(src,regions,w,h,bounds,count,offset,size,dst);
+  check(cudaGetLastError(),"masked SigLIP 2 crop kernel");
 }
 void normalizeFeatures(float *features,int count,int dimension,cudaStream_t s) {
   if(count) normalizeKernel<<<count,256,0,s>>>(features,dimension);
-  check(cudaGetLastError(),"CLIP feature normalization kernel");
+  check(cudaGetLastError(),"region feature normalization kernel");
 }
 }  // namespace sfm_perception

@@ -19,6 +19,7 @@ RUN if [ "$SFM_WITH_TENSORRT" = ON ]; then \
     fi && rm -rf /tmp/model-sources /tmp/model-requirements.txt /tmp/torch-constraints.txt
 COPY --chmod=755 scripts/prepare_models.py /usr/local/bin/sfm-prepare-models
 COPY scripts/litetext_export.py /usr/local/bin/litetext_export.py
+COPY scripts/siglip2_export.py /usr/local/bin/siglip2_export.py
 COPY --chmod=755 scripts/prepare_depth.py /usr/local/bin/sfm-prepare-depth
 COPY --chmod=755 scripts/prepare_assets.py /usr/local/bin/sfm-prepare-assets
 COPY scripts/depth_export.py /usr/local/bin/depth_export.py

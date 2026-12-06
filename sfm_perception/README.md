@@ -1,4 +1,4 @@
-# Automatic SAM3 regions and OpenCLIP feature mapping
+# Automatic SAM3 regions and SigLIP 2 feature mapping
 
 GPU mode discovers image regions without a semantic class vocabulary. The pinned
 public SAM3-LiteText-S1-16 checkpoint includes the original SAM3 vision backbone,
@@ -22,13 +22,20 @@ is available. `--baseline` retains RGB geometry; `--cpu` selects CPU geometry.
 The default GPU dataset demo also runs [Depth Pro 2](DEPTH.md) for dense metric
 depth. Use `--depth-source input` to retain the earlier input-depth path.
 
-The first automatic run exports the new interactive graphs from cached weights.
-Previously exported text-conditioned decoders are incompatible with this graph.
+The first SigLIP 2 run prepares the official Google
+`google/siglip2-base-patch16-256` checkpoint at revision
+`3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab`. Its public Apache-2.0 weights do not
+require a Hugging Face token or approval. The Transformers implementation is used
+for export; both image and text inference use TensorRT. We do not run JAX or
+`big_vision` in ROS. Compatible cached SAM exports/engines are reused independently.
+Old CLIP engine bundles remain on disk but are excluded from the new cache identity.
+Their saved features belong to a different embedding space and cannot be mixed
+with SigLIP 2 maps.
 Completed ONNX exports are saved before engine compilation. Every engine is
 numerically checked against native PyTorch fixtures before becoming reusable.
 Subsequent launches reuse compatible engines. Thresholds and proposal-grid size
 have separate configuration manifests and do not rebuild the networks. Changing
-the architectural `batch_size` affects the bounded decoder/CLIP batches.
+the architectural `batch_size` affects the bounded decoder/encoder batches.
 
 ## Perception
 
@@ -42,7 +49,8 @@ the architectural `batch_size` affects the bounded decoder/CLIP batches.
 4. Produce a frame-local uint16 region image, with zero for uncovered pixels.
    Overlaps use the strongest quality-weighted mask probability. This initial
    policy keeps one visible region per pixel; it does not retain a hierarchy.
-5. Compute masked bounding-box CLIP crops with square black padding. Encode
+5. Compute masked bounding-box SigLIP 2 crops with square black padding, CUDA
+   bilinear resize to 256x256 and RGB normalization with mean/std 0.5. Encode
    accepted regions in bounded batches, pad the last batch and normalize only
    valid embeddings. Zero accepted regions is a normal, valid result.
 
@@ -60,15 +68,15 @@ primitive attention fusion observed on the RTX A6000. Full ONNX type inference
 and checking run before assets are cached. No INT8 conversion is used.
 
 One CUDA stream orders preprocessing, encoder, point-decoder batches, proposal
-selection and CLIP. Decoder FPN inputs alias encoder allocations. Candidate mask
-outputs and final CLIP embeddings bind directly to their destination buffers.
+selection and SigLIP 2. Decoder FPN inputs alias encoder allocations. Candidate mask
+outputs and final SigLIP 2 embeddings bind directly to their destination buffers.
 Mask packing, stability reductions, selection and IoU use CUDA blocks/threads and
 shared-memory reductions with unconditional block barriers.
 
 A three-slot pool and ROS TypeAdapter share device results between composed
 perception and mapping components. A CUDA event protects each slot. Input images
 currently originate in CPU memory, so uploading RGB is an explicit boundary copy.
-A four-byte selected-count transfer schedules valid CLIP batches. The existing
+A four-byte selected-count transfer schedules valid encoder batches. The existing
 CPU/PCL mapper downloads final region IDs, features and confidence; this is not
 an entirely GPU-resident mapping pipeline. No per-point embeddings cross DDS.
 The serialized `SemanticFrame` is a diagnostic/recording representation.
@@ -82,7 +90,7 @@ configuration and graph exports](../sfm/FUSION.md).
 The mapper reduces each frame to one contribution per occupied voxel and uses
 integer voxel hashing. RGB and positions are averaged with bounded support.
 Automatic image regions associate with existing feature groups using overlapping
-3D voxels, a geometry-distance gate and CLIP cosine similarity. Defaults require
+3D voxels, a geometry-distance gate and embedding cosine similarity. Defaults require
 three overlapping voxels, overlap fraction >=0.25 and cosine >=0.8; mapper
 parameters `association_overlap` and `association_cosine` adjust these gates.
 
@@ -95,9 +103,9 @@ not guaranteed physical object instances. Pose errors, undersegmentation and
 ambiguous objects can still cause association errors.
 
 `max_feature_regions` bounds the shared feature table (default 100000, roughly
-205 MB of embedding values). `max_voxels` independently bounds geometry. Capacity
+307 MB of embedding values). `max_voxels` independently bounds geometry. Capacity
 warnings are explicit; unavailable new feature groups remain unknown. PCD rows
-reference shared normalized 512-D embeddings instead of embedding all 512 floats
+reference shared normalized 768-D embeddings instead of embedding all 768 floats
 in every point.
 
 ## One map topic and RViz
@@ -128,14 +136,16 @@ map feature colors. It is a proposal diagnostic, not a named-class image.
 ## Optional text query
 
 While the mapper is running, a second terminal can encode any text using the
-already cached public CLIP checkpoint and update its query parameters:
+already cached public SigLIP 2 TensorRT text engine and update its query parameters:
 
 ```bash
 ./run.sh --no-build -- sfm-query-map --text 'fire extinguisher'
 ```
 
 The default node is `/sfm/structure_from_motion`; override `--node` for a different
-namespace. Select Intensity / `query_score` in RViz, with bounds -1 and 1. An empty
+namespace. The query helper checks the live mapper's model identity and dimension,
+loads its cached tokenizer and executes the matching FP16 text engine. No
+PyTorch model inference runs in this path. Select Intensity / `query_score` in RViz, with bounds -1 and 1. An empty
 text clears the query. This updates only text features and cloud scores; no image
 network is retrained or rebuilt. Results are retrieval similarities, not object
 name discovery or guaranteed detections.
@@ -143,8 +153,8 @@ name discovery or guaranteed detections.
 ## Saved bundle
 
 - `map.pcd`: all published map fields, including feature IDs and temporal support.
-- `region_features.f32`: contiguous normalized FP32 rows, 512 values per feature.
-- `features.yaml`: schema, dimensions, indexing convention and query embedding.
+- `region_features.f32`: contiguous normalized FP32 rows, 768 values per feature.
+- `features.yaml`: schema 6, encoder identity, dimensions, indexing convention and query embedding.
 - `semantic_model.yaml`: checkpoint/source revisions, engine hashes, numerical
   checks, proposal settings and deployment precision.
 - `trajectory.tum` and `run.json`: trajectory, frame counts and map statistics.

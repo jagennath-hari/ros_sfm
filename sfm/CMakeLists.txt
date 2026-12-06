@@ -21,6 +21,7 @@ find_package(pcl_conversions REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io)
 find_package(OpenCV REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Link.msg" "msg/MapGraph.msg" "msg/SceneRegion.msg" "msg/SceneRelation.msg" "msg/SceneGraph.msg"
@@ -29,7 +30,7 @@ add_library(sfm_component SHARED src/sfm.cpp src/segmentation.cpp)
 target_include_directories(sfm_component PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include> ${PCL_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(sfm_component ${PCL_LIBRARIES} ${OpenCV_LIBRARIES} ZLIB::ZLIB)
+target_link_libraries(sfm_component ${PCL_LIBRARIES} ${OpenCV_LIBRARIES} ZLIB::ZLIB yaml-cpp)
 ament_target_dependencies(sfm_component rclcpp rclcpp_components std_srvs sensor_msgs nav_msgs geometry_msgs visualization_msgs
   message_filters cv_bridge tf2_ros tf2_eigen pcl_conversions)
 rosidl_get_typesupport_target(sfm_typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)

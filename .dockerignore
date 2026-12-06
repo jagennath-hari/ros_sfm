@@ -33,6 +33,7 @@ sfm_perception/**/__pycache__
 !scripts/
 !scripts/prepare_models.py
 !scripts/litetext_export.py
+!scripts/siglip2_export.py
 !external/open_clip/
 !external/open_clip/**
 !external/efficientsam3/

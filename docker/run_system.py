@@ -37,7 +37,7 @@ def main():
     parser.add_argument('--params')
     parser.add_argument('--profile')
     parser.add_argument('--model')
-    parser.add_argument('--semantics', choices=('baseline', 'sam3-clip'), default='baseline')
+    parser.add_argument('--semantics', choices=('baseline', 'sam3-siglip2', 'sam3-clip'), default='baseline')
     parser.add_argument('--depth-source',choices=('auto','input','depthpro2'),default='auto')
     parser.add_argument('--depth-config',default='/opt/sfm-models/depth.yaml')
     parser.add_argument('--semantic-config', default='/opt/sfm-models/automatic.yaml')
@@ -58,8 +58,9 @@ def main():
             parser.error(f'--{name} does not exist: {path}')
     if Path(args.output).exists():
         parser.error('--output already exists; select a fresh run directory')
+    if args.semantics=='sam3-clip':args.semantics='sam3-siglip2'
     if args.depth_source=='auto':
-        args.depth_source='depthpro2' if args.device=='cuda' and args.dataset and args.semantics=='sam3-clip' else 'input'
+        args.depth_source='depthpro2' if args.device=='cuda' and args.dataset and args.semantics=='sam3-siglip2' else 'input'
     depth_bundle=None
     if args.depth_source=='depthpro2':
         if args.device!='cuda':parser.error('Depth Pro 2 TensorRT requires CUDA')
@@ -68,9 +69,9 @@ def main():
             subprocess.run(['sfm-prepare-depth','--config',args.depth_config,'--cache','/models/cache','--result',str(result)],check=True)
             depth_bundle=result.read_text().strip()
     bundle = None
-    if args.semantics == 'sam3-clip':
+    if args.semantics == 'sam3-siglip2':
         if args.device != 'cuda' or args.model:
-            parser.error('SAM 3 / OpenCLIP requires CUDA, without --model')
+            parser.error('SAM 3 / SigLIP 2 requires CUDA, without --model')
         with tempfile.TemporaryDirectory(prefix='sfm-model-prepare-') as temporary:
             result = Path(temporary)/'bundle-path'
             subprocess.run(['sfm-prepare-models', '--config', args.semantic_config,
@@ -217,9 +218,9 @@ def main():
         if bundle:
             semantic = root/'semantic_map'
             report = json.loads((semantic/'run.json').read_text())
-            if not report.get('gpu_semantics_enabled') or report.get('embedding_dim') != 512:
+            if not report.get('gpu_semantics_enabled') or report.get('embedding_dim') != yaml.safe_load((Path(bundle)/'manifest.yaml').read_text())['embedding_dim']:
                 raise RuntimeError('The semantic export did not use the requested GPU backend')
-            expected = {'region_features.f32': report['feature_rows']*512*4}
+            expected = {'region_features.f32': report['feature_rows']*report['embedding_dim']*4}
             for name, size in expected.items():
                 if not (semantic/name).is_file() or (semantic/name).stat().st_size != size:
                     raise RuntimeError(f'Semantic export size mismatch: {name}')

@@ -91,6 +91,7 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr scene_markers_pub_;
   std::unique_ptr<sfm::Segmentation> segmenter_;
   bool gpu_semantics_{false},gpu_depth_{false};
+  size_t embedding_dimension_{512};std::string embedding_model_;
   uint64_t feature_rows_{0};
   std::vector<std::string> class_names_;
   rclcpp::Publisher<Image>::SharedPtr labels_pub_, overlay_pub_;

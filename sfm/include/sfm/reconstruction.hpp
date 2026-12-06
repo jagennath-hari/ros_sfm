@@ -15,10 +15,12 @@ inline void collectAliases(VoxelMap&map,RegionAliases&aliases) {
 }
 struct ReconstructionConfig {
   double leaf{.1},minimum{.1},maximum{30.};size_t capacity{1000000},feature_capacity{100000};
+  size_t dimension{512};
   int stride{4};float cosine{.8},overlap{.25};FusionConfig fusion;
 };
 inline void fuseObservation(VoxelMap&map,DepthConsistency&gate,const ObservationRecord&record,
                             const Eigen::Isometry3d&pose,const ReconstructionConfig&config) {
+  if(record.embedding_dimension!=config.dimension)throw std::invalid_argument("Cached encoder dimension differs from reconstruction");
   FusionView view{pose,record.depth,record.weight,record.source,record.regions,record.fx,record.fy,record.cx,record.cy,config.maximum};
   view.stamp=record.stamp*1e-9;auto filtered=gate.filter(view,record.prediction);
   view.weight=filtered.weight;view.regions=filtered.regions;view.independent=filtered.independent;
@@ -47,7 +49,7 @@ inline void replayObservation(ReplayProduct&result,const ObservationRecord&recor
 inline ReplayProduct rebuildObservations(const std::vector<ObservationJournal::Entry>&entries,PoseField field,ReconstructionConfig config,
                                         const std::vector<std::vector<uint32_t>>&lineage={}) {
   ReplayProduct out;out.field=std::move(field);
-  out.map=std::make_unique<VoxelMap>(config.leaf,config.capacity,config.feature_capacity,config.cosine,config.overlap,config.fusion);
+  out.map=std::make_unique<VoxelMap>(config.leaf,config.capacity,config.feature_capacity,config.cosine,config.overlap,config.fusion,config.dimension);
   out.gate=std::make_unique<DepthConsistency>(config.fusion);
   if(!lineage.empty() && lineage.size()!=entries.size())throw std::invalid_argument("Observation lineage and journal lengths differ");
   for(size_t i=0;i<entries.size();++i)replayObservation(out,ObservationJournal::read(entries[i]),config,lineage.empty()?nullptr:&lineage[i]);

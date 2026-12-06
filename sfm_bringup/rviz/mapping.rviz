@@ -32,6 +32,19 @@ Visualization Manager:
     Decay Time: 0
     Alpha: 1
     Use Fixed Frame: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Scene graph
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /sfm/scene_graph_markers
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Namespaces:
+      regions: true
+      near: true
   - Class: rviz_default_plugins/Path
     Name: Camera trajectory
     Enabled: true

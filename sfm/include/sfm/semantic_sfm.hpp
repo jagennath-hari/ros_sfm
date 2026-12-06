@@ -14,6 +14,9 @@
 #include "sfm/mapping.hpp"
 #include "sfm/segmentation.hpp"
 #include "sfm/msg/map_graph.hpp"
+#include "sfm/msg/scene_graph.hpp"
+#include "sfm/depth_consistency.hpp"
+#include <visualization_msgs/msg/marker_array.hpp>
 #ifdef SFM_WITH_TENSORRT
 #include <message_filters/simple_filter.h>
 #include "sfm_perception/frame.hpp"
@@ -42,6 +45,8 @@ private:
   sensor_msgs::msg::CameraInfo::ConstSharedPtr info_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;
   void publishCloud();
+  void publishScene(const sfm::Scene&);
+  void saveScene(const sfm::Scene&);
   std_msgs::msg::Header cloud_header_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_;
@@ -50,6 +55,10 @@ private:
   nav_msgs::msg::Path path_;
   sfm::msg::MapGraph graph_;
   std::unique_ptr<sfm::VoxelMap> map_;
+  sfm::FusionConfig fusion_config_;
+  std::unique_ptr<sfm::DepthConsistency> depth_consistency_;
+  rclcpp::Publisher<sfm::msg::SceneGraph>::SharedPtr scene_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr scene_markers_pub_;
   std::unique_ptr<sfm::Segmentation> segmenter_;
   bool gpu_semantics_{false},gpu_depth_{false};
   uint64_t feature_rows_{0};

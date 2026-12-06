@@ -216,6 +216,9 @@ def main():
                     raise RuntimeError(f'Semantic export size mismatch: {name}')
             if not (semantic/'semantic_model.yaml').is_file() or not (semantic/'features.yaml').is_file():
                 raise RuntimeError('Semantic model/class manifest missing from export')
+            scene=json.loads((semantic/'scene_graph.json').read_text())
+            if scene.get('schema_version')!=1 or len(scene.get('regions',[]))!=report.get('scene_regions') or not (semantic/'fusion.yaml').is_file():
+                raise RuntimeError('Scene graph/fusion export contract missing')
 
     try:
         observer = rclpy.create_node(f'sfm_runner_{uuid.uuid4().hex[:8]}')

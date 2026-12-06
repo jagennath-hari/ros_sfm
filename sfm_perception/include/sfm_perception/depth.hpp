@@ -15,7 +15,7 @@ struct DepthStorage {
   DepthStorage& operator=(const DepthStorage&)=delete;
   int width,height;
   uint8_t *bgr{},*source{};
-  float *depth{},*weight{};
+  float *depth{},*weight{},*prediction{};
   cudaEvent_t ready{};
 };
 struct DepthFrame {
@@ -23,7 +23,7 @@ struct DepthFrame {
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info;
   std::shared_ptr<DepthStorage> gpu;
 };
-struct HostDepth {cv::Mat depth,weight,source;};
+struct HostDepth {cv::Mat depth,weight,source,prediction;};
 HostDepth downloadDepth(const DepthFrame&);
 class DepthPipeline {
 public:
@@ -37,7 +37,7 @@ private:
 };
 void prepareDepthRgb(const uint8_t*,int,int,float*,cudaStream_t);
 void sparseMillimetres(const uint16_t*,float*,int,cudaStream_t);
-void finishMetricDepth(const float*,const float*,int,int,float,float,float,float,float*,float*,uint8_t*,cudaStream_t);
+void finishMetricDepth(const float*,const float*,int,int,float,float,float,float,float*,float*,uint8_t*,float*,cudaStream_t);
 }
 namespace rclcpp {
 template<>struct TypeAdapter<sfm_perception::DepthFrame,sensor_msgs::msg::Image> {

@@ -69,6 +69,9 @@ to 800×600 and every second LiDAR scan supplies registered sparse reference dep
 retaining valid measurements and filling valid gaps with lower-weight predictions.
 Use `--depth-source input` to retain the earlier sparse-depth pipeline. See
 [depth preparation, units and provenance](sfm_perception/DEPTH.md).
+Predicted geometry now requires multi-view confirmation. Persistent regions,
+proximity edges and conservative merges are described in the
+[surface fusion and scene graph guide](sfm/FUSION.md).
 GPU runs use pretrained **SAM3-LiteText-S1-16 + OpenCLIP with TensorRT FP16**.
 Automatic point-grid masks require no semantic class list. The mapper fuses region
 embeddings across geometrically consistent observations, keeping compact feature

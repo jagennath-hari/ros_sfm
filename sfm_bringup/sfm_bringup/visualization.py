@@ -17,6 +17,7 @@ def write_rviz_config(profile, destination, fixed_frame, tracked_frame):
     manager['Views']['Saved'].insert(0, deepcopy(manager['Views']['Current']))
     routes = {
         'Map': profile['outputs']['cloud'],
+        'Scene graph': profile['outputs']['scene_graph_markers'],
         'Camera trajectory': profile['outputs']['trajectory'],
         'RGB image': profile['topics']['rgb'],
         'Sparse depth': profile['topics']['depth'],

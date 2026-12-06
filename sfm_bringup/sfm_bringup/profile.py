@@ -12,6 +12,8 @@ OUTPUTS = {'cloud': 'sfm/cloud', 'trajectory': 'sfm/trajectory',
            'map_graph': 'sfm/MapGraph', 'save_map': 'sfm/save_map',
            'labels': 'sfm/labels', 'overlay': 'sfm/overlay'}
 OUTPUTS['progress'] = 'sfm/progress'
+OUTPUTS['scene_graph'] = 'sfm/scene_graph'
+OUTPUTS['scene_graph_markers'] = 'sfm/scene_graph_markers'
 
 
 def _mapping(value, label):

@@ -75,6 +75,10 @@ The serialized `SemanticFrame` is a diagnostic/recording representation.
 
 ## Temporal fusion and map storage
 
+The mapper now validates predicted depth, confirms surfaces across separated
+views and maintains a persistent region scene graph. See [fusion policy,
+configuration and graph exports](../sfm/FUSION.md).
+
 The mapper reduces each frame to one contribution per occupied voxel and uses
 integer voxel hashing. RGB and positions are averaged with bounded support.
 Automatic image regions associate with existing feature groups using overlapping
@@ -104,6 +108,7 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 |---|---|
 | `x,y,z,rgb` | Fused geometry and camera color |
 | `feature_id` | One-based shared feature-table row; 0 is unknown |
+| `region_id` | Persistent scene-graph region ID; 0 is unknown |
 | `observation_count` | Integrated frames for this voxel |
 | `semantic_confidence` | Weighted temporal agreement |
 | `query_score` | Cosine to the optional text-query embedding; 0 when unset |
@@ -112,7 +117,7 @@ Only `/sfm/cloud` carries the semantic map. Its fields are:
 | `depth_confidence` | Mean fusion reliability, independent of semantic agreement |
 
 The RViz Map display supports RGB8, the `FeatureRegions` color transformer for
-stable feature-ID colors, or Intensity with a selected scalar field. The mapper
+stable region-ID colors, or Intensity with a selected scalar field. The mapper
 publishes snapshots independently of inference (`cloud_publish_rate`, default
 2 Hz), and publishes a final snapshot when saving. The separate LiDAR SLAM map
 remains an independent pose-source diagnostic.
@@ -145,6 +150,8 @@ name discovery or guaranteed detections.
 - `trajectory.tum` and `run.json`: trajectory, frame counts and map statistics.
 - `depth_model.yaml`: depth checkpoint, causal export, precision and verification
   when the Depth Pro 2 stage is enabled.
+- `scene_graph.json` and `fusion.yaml`: persistent regions, proximity relations
+  and the confirmation/association settings used for this run.
 
 Keep the feature table and PCD together. Feature ID 1 addresses table row 0. These
 files contain fused feature groups; they replace the previous per-frame feature

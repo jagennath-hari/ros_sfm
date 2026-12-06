@@ -96,8 +96,11 @@ and a bounded three-slot result pool. Temporal cache inputs and outputs use
 separate allocations and swap after enqueue. History resets on non-increasing
 timestamps, a configured time gap, camera-frame changes or changed calibration.
 
-The CPU/PCL mapper downloads final depth, reliability, provenance and region
-results at its existing CPU boundary. This is not a completely GPU-resident map.
+The CPU/PCL mapper downloads final depth, raw predicted depth, reliability,
+provenance and region results at its existing CPU boundary. Raw predictions
+support independent local LiDAR-residual checks. The mapper applies
+[multi-view validation and surface confirmation](../sfm/FUSION.md) before
+publishing predicted geometry. This is not a completely GPU-resident map.
 Optional external Image subscribers also trigger diagnostic serialization.
 At shutdown, depth inference stops and drains before segmentation and map export.
 

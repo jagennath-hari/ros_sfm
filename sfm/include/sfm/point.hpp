@@ -9,6 +9,7 @@ struct EIGEN_ALIGN16 Point {
   PCL_ADD_RGB;
   std::uint32_t label{0}; // Optional legacy classifier output; automatic mapping leaves this unknown.
   std::uint32_t feature_id{0}; // One-based row in region_features.f32; zero is unknown.
+  std::uint32_t region_id{0}; // Persistent scene-graph identity; independent of feature-table compaction.
   std::uint32_t observation_count{0}; // Distinct integrated frames, not image pixels.
   float semantic_confidence{0}; // Weighted temporal agreement, not a calibrated probability.
   float depth_confidence{1};
@@ -20,7 +21,7 @@ struct EIGEN_ALIGN16 Point {
 }
 POINT_CLOUD_REGISTER_POINT_STRUCT(sfm::Point,
   (float,x,x)(float,y,y)(float,z,z)(float,rgb,rgb)
-  (std::uint32_t,label,label)(std::uint32_t,feature_id,feature_id)
+  (std::uint32_t,label,label)(std::uint32_t,feature_id,feature_id)(std::uint32_t,region_id,region_id)
   (std::uint32_t,observation_count,observation_count)
   (float,semantic_confidence,semantic_confidence)(float,query_score,query_score)
   (float,depth_confidence,depth_confidence)(std::uint32_t,depth_source,depth_source))

@@ -12,20 +12,22 @@ DepthStorage::DepthStorage(int w,int h):width(w),height(h) {
     check(cudaMalloc(reinterpret_cast<void**>(&depth),size_t(w)*h*sizeof(float)),"allocate metric depth");
     check(cudaMalloc(reinterpret_cast<void**>(&weight),size_t(w)*h*sizeof(float)),"allocate depth weights");
     check(cudaMalloc(reinterpret_cast<void**>(&source),size_t(w)*h),"allocate depth provenance");
+    check(cudaMalloc(reinterpret_cast<void**>(&prediction),size_t(w)*h*sizeof(float)),"allocate raw predicted depth");
     check(cudaEventCreateWithFlags(&ready,cudaEventDisableTiming),"create depth fence");
-  } catch(...) {cudaFree(bgr);cudaFree(depth);cudaFree(weight);cudaFree(source);throw;}
+  } catch(...) {cudaFree(bgr);cudaFree(depth);cudaFree(weight);cudaFree(source);cudaFree(prediction);throw;}
 }
 DepthStorage::~DepthStorage() {
   if(ready){cudaEventSynchronize(ready);cudaEventDestroy(ready);}
-  cudaFree(bgr);cudaFree(depth);cudaFree(weight);cudaFree(source);
+  cudaFree(bgr);cudaFree(depth);cudaFree(weight);cudaFree(source);cudaFree(prediction);
 }
 HostDepth downloadDepth(const DepthFrame&frame) {
   const auto&s=*frame.gpu;check(cudaEventSynchronize(s.ready),"wait for metric depth");
-  HostDepth out{cv::Mat(s.height,s.width,CV_32FC1),cv::Mat(s.height,s.width,CV_32FC1),cv::Mat(s.height,s.width,CV_8UC1)};
+  HostDepth out{cv::Mat(s.height,s.width,CV_32FC1),cv::Mat(s.height,s.width,CV_32FC1),cv::Mat(s.height,s.width,CV_8UC1),cv::Mat(s.height,s.width,CV_32FC1)};
   size_t pixels=size_t(s.width)*s.height;
   check(cudaMemcpy(out.depth.data,s.depth,pixels*4,cudaMemcpyDeviceToHost),"download final depth for PCL");
   check(cudaMemcpy(out.weight.data,s.weight,pixels*4,cudaMemcpyDeviceToHost),"download final depth reliability");
   check(cudaMemcpy(out.source.data,s.source,pixels,cudaMemcpyDeviceToHost),"download final depth provenance");
+  check(cudaMemcpy(out.prediction.data,s.prediction,pixels*4,cudaMemcpyDeviceToHost),"download unfitted prediction for LiDAR consistency checks");
   return out;
 }
 struct DepthPipeline::Impl {
@@ -102,7 +104,7 @@ std::unique_ptr<DepthFrame> DepthPipeline::infer(sensor_msgs::msg::Image::ConstS
   prepareDepthRgb(slot->bgr,p.width,p.height,static_cast<float*>(p.engine.get("frame")),s);
   p.engine.enqueue(s);
   finishMetricDepth(static_cast<float*>(p.engine.get("inverse_depth")),p.sparse.as<float>(),p.width,p.height,
-    info->p[0],p.min_depth,p.max_depth,p.predicted_weight,slot->depth,slot->weight,slot->source,s);
+    info->p[0],p.min_depth,p.max_depth,p.predicted_weight,slot->depth,slot->weight,slot->source,slot->prediction,s);
   for(const auto&name:p.states) {
     std::swap(p.engine.buffers.at(name),p.engine.buffers.at("next_"+name));
     p.engine.bind(name.c_str(),p.engine.get(name));p.engine.bind(("next_"+name).c_str(),p.engine.get("next_"+name));

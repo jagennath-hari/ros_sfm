@@ -14,15 +14,16 @@ __global__ void millimetreKernel(const uint16_t*input,float*output,int size) {
   int p=blockIdx.x*blockDim.x+threadIdx.x;if(p<size)output[p]=input[p]*.001f;
 }
 __global__ void metricKernel(const float *inverse,const float *sparse,int width,int height,
-    float fx,float min_depth,float max_depth,float predicted_weight,float *depth,float *weight,uint8_t *source) {
+    float fx,float min_depth,float max_depth,float predicted_weight,float *depth,float *weight,uint8_t *source,float *prediction) {
   int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
   if(x>=width || y>=height)return;
   int p=y*width+x;float measured=sparse[p], inv=inverse[p];
+  float predicted=isfinite(inv) && inv>0 ? fx/(width*inv) : 0;
+  bool valid=isfinite(predicted) && predicted>=min_depth && predicted<=max_depth;
+  prediction[p]=valid?predicted:0;
   if(isfinite(measured) && measured>=min_depth && measured<=max_depth) {
     depth[p]=measured;weight[p]=1;source[p]=1;return;
   }
-  float predicted=isfinite(inv) && inv>0 ? fx/(width*inv) : 0;
-  bool valid=isfinite(predicted) && predicted>=min_depth && predicted<=max_depth;
   depth[p]=valid?predicted:0;weight[p]=valid?predicted_weight:0;source[p]=valid?2:0;
 }
 }
@@ -35,9 +36,9 @@ void sparseMillimetres(const uint16_t*input,float*output,int pixels,cudaStream_t
   check(cudaGetLastError(),"sparse depth unit conversion");
 }
 void finishMetricDepth(const float *inverse,const float *sparse,int width,int height,float fx,
-    float min_depth,float max_depth,float predicted_weight,float *depth,float *weight,uint8_t *source,cudaStream_t stream) {
+    float min_depth,float max_depth,float predicted_weight,float *depth,float *weight,uint8_t *source,float *prediction,cudaStream_t stream) {
   metricKernel<<<dim3((width+15)/16,(height+15)/16),dim3(16,16),0,stream>>>(inverse,sparse,width,height,
-    fx,min_depth,max_depth,predicted_weight,depth,weight,source);
+    fx,min_depth,max_depth,predicted_weight,depth,weight,source,prediction);
   check(cudaGetLastError(),"metric depth conversion and measured-depth preservation");
 }
 }

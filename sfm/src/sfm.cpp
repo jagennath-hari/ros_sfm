@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <opencv2/imgproc.hpp>
 #include <cv_bridge/cv_bridge.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
@@ -10,6 +11,17 @@
 #include <rclcpp_components/register_node_macro.hpp>
 
 namespace sfm {
+namespace {
+std::string jsonString(const std::string &value) {
+  std::ostringstream out;out<<'"';
+  for(unsigned char c:value) {
+    if(c=='"' || c=='\\')out<<'\\'<<c;
+    else if(c<32)out<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<int(c)<<std::dec;
+    else out<<c;
+  }
+  out<<'"';return out.str();
+}
+}
 SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     : Node("structure_from_motion", options),
       buffer_(get_clock()), listener_(buffer_, this, false) {
@@ -41,10 +53,26 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     const int feature_capacity=declare_parameter<int>("max_feature_regions",100000);
     const double cosine=declare_parameter<double>("association_cosine",.8);
     const double overlap=declare_parameter<double>("association_overlap",.25);
+    fusion_config_.confirmation_views=declare_parameter<int>("prediction_confirmation_views",3);
+    fusion_config_.semantic_views=declare_parameter<int>("semantic_confirmation_views",2);
+    const int candidate_capacity=declare_parameter<int>("max_candidate_voxels",200000);
+    const int edge_capacity=declare_parameter<int>("max_scene_edges",200000);
+    if(candidate_capacity<1 || edge_capacity<1)throw std::invalid_argument("Candidate and scene-edge capacities must be positive");
+    fusion_config_.max_candidates=candidate_capacity;fusion_config_.max_edges=edge_capacity;
+    fusion_config_.candidate_ttl=declare_parameter<int>("candidate_ttl_frames",30);
+    fusion_config_.maintenance_interval=declare_parameter<int>("fusion_maintenance_interval",10);
+    fusion_config_.view_baseline=declare_parameter<double>("confirmation_baseline",.10);
+    fusion_config_.absolute_tolerance=declare_parameter<double>("depth_consistency_absolute",.08);
+    fusion_config_.relative_tolerance=declare_parameter<double>("depth_consistency_relative",.03);
+    fusion_config_.normal_cosine=declare_parameter<double>("surface_normal_cosine",.8);
+    fusion_config_.merge_cosine=declare_parameter<double>("region_merge_cosine",.92);
+    fusion_config_.contradiction_limit=declare_parameter<double>("surface_contradiction_limit",3.);
+    fusion_config_.minimum_agreement=declare_parameter<double>("minimum_semantic_agreement",.6);
     const double cloud_rate=declare_parameter<double>("cloud_publish_rate",2.0);
     if(feature_capacity<1 || !std::isfinite(cloud_rate) || cloud_rate<=0 || cloud_rate>30)
       throw std::invalid_argument("Invalid feature capacity or cloud rate");
-    map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap);
+    map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap,fusion_config_);
+    depth_consistency_=std::make_unique<sfm::DepthConsistency>(fusion_config_);
     declare_parameter<std::vector<double>>("query_embedding",std::vector<double>{});
     declare_parameter<std::string>("query_text","");
     parameter_callback_=add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&params) {
@@ -79,6 +107,8 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("sfm/cloud", output_qos);
     path_pub_ = create_publisher<nav_msgs::msg::Path>("sfm/trajectory", output_qos);
     graph_pub_ = create_publisher<sfm::msg::MapGraph>("sfm/MapGraph", output_qos);
+    scene_pub_=create_publisher<sfm::msg::SceneGraph>("sfm/scene_graph",output_qos);
+    scene_markers_pub_=create_publisher<visualization_msgs::msg::MarkerArray>("sfm/scene_graph_markers",output_qos);
     labels_pub_ = create_publisher<Image>("sfm/labels", rclcpp::SensorDataQoS().keep_last(1));
     overlay_pub_ = create_publisher<Image>("sfm/overlay", rclcpp::SensorDataQoS().keep_last(1));
     progress_pub_ = create_publisher<std_msgs::msg::Header>("sfm/progress", rclcpp::QoS(10).reliable());
@@ -147,7 +177,7 @@ bool SemanticSfm::save() {
     if (output_dir_.empty() || last_saved_frames_ == processed_) return true;
     try {
       if (processed_ == 0) throw std::runtime_error("No valid frames processed; no map to export");
-      publishCloud();
+      map_->maintain();feature_rows_=map_->featureCount();publishCloud();
       const auto saved_cloud = map_->cloud();
       const auto featured=std::count_if(saved_cloud.begin(),saved_cloud.end(),[](const auto&p){return p.feature_id!=0;});
       const auto labeled = std::count_if(saved_cloud.begin(), saved_cloud.end(), [](const auto &point) { return point.label != 0; });
@@ -171,17 +201,20 @@ bool SemanticSfm::save() {
         archive.write(reinterpret_cast<const char *>(features.data()),features.size()*sizeof(float));archive.close();
         if(!archive)throw std::runtime_error("Fused feature table export failed");
         std::ofstream metadata(output_dir_+"/features.yaml");
-        metadata << "schema_version: 3\nembedding_dim: 512\nfeature_rows: " << feature_rows_
+        metadata << "schema_version: 4\nembedding_dim: 512\nfeature_rows: " << feature_rows_
           << "\nfeature_index_field: feature_id\nindex_base: 1\nunknown_id: 0\n"
           << "storage: little-endian float32 row-major unit-normalized\n"
           << "semantic_confidence: bounded weighted temporal agreement\n"
           << "region_policy: geometry-and-feature-associated groups; not guaranteed object instances\n"
+          << "persistent_region_field: region_id\nscene_graph: scene_graph.json\n"
           << "query_embedding: [";
         const auto query=get_parameter("query_embedding").as_double_array();
         for(size_t i=0;i<query.size();++i){if(i)metadata<<", ";metadata<<std::setprecision(17)<<query[i];}
         metadata << "]\n";metadata.close();
         if(!metadata)throw std::runtime_error("Feature metadata export failed");
       }
+      const auto scene=map_->scene();saveScene(scene);
+      const auto &fusion=map_->stats();const auto &gate=depth_consistency_->stats();
       std::ofstream report(output_dir_ + "/run.json");
       report << "{\n  \"processed_frames\": " << processed_
         << ",\n  \"rejected_frames\": " << rejected_
@@ -194,6 +227,18 @@ bool SemanticSfm::save() {
         << ",\n  \"gpu_semantics_enabled\": " << (gpu_semantics_ ? "true" : "false")
         << ",\n  \"gpu_depth_enabled\": " << (gpu_depth_?"true":"false")
         << ",\n  \"feature_rows\": " << feature_rows_
+        << ",\n  \"scene_regions\": " << scene.regions.size()
+        << ",\n  \"scene_relations\": " << scene.relations.size()
+        << ",\n  \"candidate_voxels\": " << map_->candidateCount()
+        << ",\n  \"predicted_surfaces_promoted\": " << fusion.promoted
+        << ",\n  \"candidates_expired\": " << fusion.expired
+        << ",\n  \"candidate_capacity_drops\": " << fusion.dropped_candidates
+        << ",\n  \"surfaces_removed_by_contradiction\": " << fusion.contradicted
+        << ",\n  \"regions_merged\": " << fusion.merged
+        << ",\n  \"feature_entries_removed\": " << fusion.removed_features
+        << ",\n  \"depth_boundary_rejections\": " << gate.boundary
+        << ",\n  \"depth_temporal_rejections\": " << gate.temporal
+        << ",\n  \"depth_lidar_anchor_rejections\": " << gate.anchor
         << ",\n  \"embedding_dim\": " << (gpu_semantics_ ? 512 : 0) << "\n}\n";
       report.close();
       if (!report) throw std::runtime_error("Report export failed");
@@ -210,6 +255,59 @@ void SemanticSfm::publishCloud() {
   if(cloud_header_.frame_id.empty() || !cloud_pub_ || !rclcpp::ok(get_node_base_interface()->get_context()))return;
   auto cloud=std::make_unique<sensor_msgs::msg::PointCloud2>();
   pcl::toROSMsg(map_->cloud(),*cloud);cloud->header=cloud_header_;cloud_pub_->publish(std::move(cloud));
+  publishScene(map_->scene());
+}
+
+void SemanticSfm::publishScene(const sfm::Scene &scene) {
+  sfm::msg::SceneGraph message;message.header=cloud_header_;
+  auto point=[](const Eigen::Vector3d&v){geometry_msgs::msg::Point p;p.x=v.x();p.y=v.y();p.z=v.z();return p;};
+  std::map<uint32_t,geometry_msgs::msg::Point> centres;
+  for(const auto&n:scene.regions) {
+    sfm::msg::SceneRegion r;r.region_id=n.id;r.feature_id=n.feature_id;r.centroid=point(n.centroid);
+    r.minimum=point(n.minimum);r.maximum=point(n.maximum);r.voxel_count=n.voxel_count;r.observations=n.observations;
+    r.semantic_agreement=n.agreement;r.depth_weight=n.depth_weight;centres[n.id]=r.centroid;message.regions.push_back(r);
+  }
+  for(const auto&e:scene.relations){sfm::msg::SceneRelation r;r.source=e.source;r.target=e.target;r.relation="near";r.observations=e.observations;message.relations.push_back(r);}
+  scene_pub_->publish(message);
+  if(!scene_markers_pub_->get_subscription_count())return;
+  visualization_msgs::msg::MarkerArray markers;
+  visualization_msgs::msg::Marker clear;clear.header=cloud_header_;clear.action=clear.DELETEALL;markers.markers.push_back(clear);
+  visualization_msgs::msg::Marker nodes;nodes.header=cloud_header_;nodes.ns="regions";nodes.id=0;nodes.type=nodes.SPHERE_LIST;nodes.action=nodes.ADD;
+  nodes.pose.orientation.w=1;nodes.scale.x=nodes.scale.y=nodes.scale.z=.15;
+  for(const auto&n:scene.regions) {
+    nodes.points.push_back(centres.at(n.id));uint32_t hash=n.id*0x9e3779b9u;hash^=hash>>16;hash*=0x85ebca6bu;hash^=hash>>13;
+    std_msgs::msg::ColorRGBA c;c.r=(64+(hash&255)%192)/255.f;c.g=(64+((hash>>8)&255)%192)/255.f;c.b=(64+((hash>>16)&255)%192)/255.f;c.a=1;nodes.colors.push_back(c);
+  }
+  markers.markers.push_back(nodes);
+  visualization_msgs::msg::Marker edges;edges.header=cloud_header_;edges.ns="near";edges.id=1;edges.type=edges.LINE_LIST;edges.action=edges.ADD;
+  edges.pose.orientation.w=1;edges.scale.x=.015;edges.color.r=edges.color.g=edges.color.b=.7;edges.color.a=.7;
+  for(const auto&e:scene.relations){edges.points.push_back(centres.at(e.source));edges.points.push_back(centres.at(e.target));}
+  markers.markers.push_back(edges);scene_markers_pub_->publish(markers);
+}
+
+void SemanticSfm::saveScene(const sfm::Scene &scene) {
+  std::ofstream output(output_dir_+"/scene_graph.json");output<<std::setprecision(9);
+  auto vector=[&](const Eigen::Vector3d&v){output<<'['<<v.x()<<','<<v.y()<<','<<v.z()<<']';};
+  output<<"{\n  \"schema_version\": 1,\n  \"coordinate_frame\": "<<jsonString(cloud_header_.frame_id)<<",\n  \"region_id_field\": \"region_id\",\n  \"regions\": [";
+  for(size_t i=0;i<scene.regions.size();++i) {
+    const auto&n=scene.regions[i];if(i)output<<',';
+    output<<"\n    {\"region_id\":"<<n.id<<",\"feature_id\":"<<n.feature_id<<",\"centroid\":";vector(n.centroid);
+    output<<",\"minimum\":";vector(n.minimum);output<<",\"maximum\":";vector(n.maximum);
+    output<<",\"voxel_count\":"<<n.voxel_count<<",\"observations\":"<<n.observations<<",\"semantic_agreement\":"<<n.agreement<<",\"depth_weight\":"<<n.depth_weight<<'}';
+  }
+  output<<"\n  ],\n  \"relations\": [";
+  for(size_t i=0;i<scene.relations.size();++i) {
+    const auto&e=scene.relations[i];if(i)output<<',';
+    output<<"\n    {\"source\":"<<e.source<<",\"target\":"<<e.target<<",\"relation\":\"near\",\"observations\":"<<e.observations<<'}';
+  }
+  output<<"\n  ]\n}\n";output.close();if(!output)throw std::runtime_error("Scene graph export failed");
+  std::ofstream config(output_dir_+"/fusion.yaml");
+  config<<"schema_version: 1\npolicy: multi_view_confirmation_and_geometry_feature_regions\n";
+  for(const auto&name:{"prediction_confirmation_views","semantic_confirmation_views","max_candidate_voxels","candidate_ttl_frames","fusion_maintenance_interval","max_scene_edges",
+      "confirmation_baseline","depth_consistency_absolute","depth_consistency_relative","surface_normal_cosine","region_merge_cosine","surface_contradiction_limit",
+      "association_cosine","association_overlap","minimum_semantic_agreement","leaf_size","max_voxels","max_feature_regions"})
+    config<<name<<": "<<get_parameter(name).value_to_string()<<'\n';
+  config<<"depth_weight_is_calibrated_uncertainty: false\nrelations: [near]\n";config.close();if(!config)throw std::runtime_error("Fusion configuration export failed");
 }
 
 void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSharedPtr &depth,
@@ -250,7 +348,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       const Eigen::Isometry3d pose = world_from_body * body_from_camera;
       auto color = cv_bridge::toCvShare(rgb, "bgr8");
       cv_bridge::CvImageConstPtr depth_cv;
-      cv::Mat depth_weight,depth_source;
+      cv::Mat depth_weight,depth_source,prediction;
 #ifdef SFM_WITH_TENSORRT
       if(gpu_depth_) {
         auto stamp=rclcpp::Time(rgb->header.stamp).nanoseconds();auto found=depth_frames_.find(stamp);
@@ -258,6 +356,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
         auto dense=sfm_perception::downloadDepth(*found->second);depth_frames_.erase(found);
         depth_cv=std::make_shared<cv_bridge::CvImage>(rgb->header,"32FC1",dense.depth);
         depth_weight=std::move(dense.weight);depth_source=std::move(dense.source);
+        prediction=std::move(dense.prediction);
       }else
 #endif
       depth_cv=cv_bridge::toCvShare(depth);
@@ -278,17 +377,26 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
 #endif
       // Rectified pinhole images are required. P includes rectified focal lengths/principal point.
       const auto &p = info_->p;
+      cv::Mat metric_depth;
+      if(depth_cv->image.type()==CV_16UC1)depth_cv->image.convertTo(metric_depth,CV_32FC1,.001);
+      else metric_depth=depth_cv->image;
+      if(depth_weight.empty())depth_weight=cv::Mat(metric_depth.size(),CV_32FC1,cv::Scalar(1));
+      if(depth_source.empty())depth_source=cv::Mat(metric_depth.size(),CV_8UC1,cv::Scalar(1));
+      sfm::FusionView view{pose,metric_depth,depth_weight,depth_source,regions,p[0],p[5],p[2],p[6],max_depth_};
+      view.stamp=rclcpp::Time(rgb->header.stamp).seconds();
+      auto filtered=depth_consistency_->filter(view,prediction);
+      view.weight=filtered.weight;view.regions=filtered.regions;view.independent=filtered.independent;
       std::vector<uint16_t> observed_regions;
+      std::vector<Eigen::Vector3f> normals;
       auto local = sfm::project(color->image, depth_cv->image, labels,
         p[0], p[5], p[2], p[6], stride_, min_depth_, max_depth_, pose,
-        regions, gpu_semantics_ ? &observed_regions : nullptr, depth_weight,depth_source);
-      if (local.empty()) throw std::runtime_error("No valid depth samples in frame");
+        filtered.regions, gpu_semantics_ ? &observed_regions : nullptr, filtered.weight,depth_source,filtered.normals,&normals);
+      std::vector<uint64_t> local_regions(observed_regions.begin(),observed_regions.end());
+      map_->integrate(local,local_regions,embeddings,confidence,&view,normals);
       if (gpu_semantics_) {
-        std::vector<uint64_t> local_regions(observed_regions.begin(),observed_regions.end());
-        map_->integrate(local,local_regions,embeddings,confidence);
         feature_rows_=map_->featureCount();
         if(map_->featureSaturated())RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),10000,"Feature bank capacity reached; new groups remain unknown");
-      } else map_->insert(local);
+      }
       if (labels_pub_->get_subscription_count())
         labels_pub_->publish(*cv_bridge::CvImage(rgb->header, gpu_semantics_?"16UC1":"mono8", gpu_semantics_?regions:labels).toImageMsg());
       if (overlay_pub_->get_subscription_count()) {

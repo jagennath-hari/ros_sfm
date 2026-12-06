@@ -36,9 +36,10 @@ geometry. A measured observation can anchor a previously predicted surface.
 Local geometry and normals allow matching adjacent voxel cells. Each surface
 receives at most one geometry/semantic contribution per processed frame. A 5 m
 spatial block index restricts visibility checks to the camera's local range.
-The map is still a voxel/surfel point map, not a TSDF or ESDF. It uses supplied
-poses without retroactive loop-closure deformation. Voxel size still limits
-resolution of nearby thin surfaces.
+The map is still a voxel/surfel point map. With pose correction enabled,
+[cached observations are reintegrated after loop closure](RECONSTRUCTION.md),
+including depth checks and region association. Voxel size still limits resolution
+of nearby thin surfaces.
 
 ## Persistent regions and graph
 
@@ -80,7 +81,7 @@ Enable **Scene graph** in RViz to inspect it. It starts disabled to keep the vie
 clean. Centroids share their colors with FeatureRegions. The original
 `sfm/MapGraph` continues to represent the camera trajectory.
 
-Exports add `scene_graph.json` and `fusion.yaml`. Feature metadata uses schema 4;
+Exports add `scene_graph.json` and `fusion.yaml`. Feature metadata uses schema 5;
 keep `map.pcd`, `region_features.f32` and the graph together. `run.json` reports
 candidate promotion/expiry, contradictions, merges, feature cleanup, depth-gate
 rejections and graph sizes. Pending candidates are not exported as surfaces.

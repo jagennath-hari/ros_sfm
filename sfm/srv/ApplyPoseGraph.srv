@@ -1,0 +1,6 @@
+nav_msgs/Path path
+bool freeze
+---
+bool success
+string message
+uint64 pose_revision

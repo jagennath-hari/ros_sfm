@@ -16,6 +16,11 @@
 #include "sfm/msg/map_graph.hpp"
 #include "sfm/msg/scene_graph.hpp"
 #include "sfm/depth_consistency.hpp"
+#include "sfm/reconstruction.hpp"
+#include "sfm/msg/map_revision.hpp"
+#include "sfm/srv/apply_pose_graph.hpp"
+#include <future>
+#include <optional>
 #include <visualization_msgs/msg/marker_array.hpp>
 #ifdef SFM_WITH_TENSORRT
 #include <message_filters/simple_filter.h>
@@ -46,7 +51,14 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;
   void publishCloud();
   void publishScene(const sfm::Scene&);
-  void saveScene(const sfm::Scene&);
+  void saveScene(const sfm::Scene&,const std::string&);
+  bool applyPoses(const nav_msgs::msg::Path&,std::string&);
+  void pollReconstruction(bool finish=false);
+  void launchReconstruction();
+  void commitReconstruction(sfm::ReplayProduct);
+  void advanceRevision(const std_msgs::msg::Header*source=nullptr);
+  void publishRevision();
+  void setTrajectory(const std::vector<sfm::TimedPose>&);
   std_msgs::msg::Header cloud_header_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr parameter_callback_;
@@ -57,6 +69,24 @@ private:
   std::unique_ptr<sfm::VoxelMap> map_;
   sfm::FusionConfig fusion_config_;
   std::unique_ptr<sfm::DepthConsistency> depth_consistency_;
+  sfm::ReconstructionConfig reconstruction_config_;
+  bool correction_enabled_{false},corrections_frozen_{false};std::string optimized_frame_,input_frame_,input_body_,correction_body_,correction_source_;
+  std::unique_ptr<sfm::PoseCorrectionTracker> pose_tracker_;
+  std::unique_ptr<sfm::ObservationJournal> journal_;
+  sfm::PoseField applied_field_;
+  sfm::RegionAliases region_aliases_;
+  sfm::IdentityTransfer region_transfer_;
+  std::vector<std::vector<uint32_t>> observation_regions_;
+  std::future<sfm::ReplayProduct> reconstruction_;
+  std::optional<sfm::ReplayProduct> ready_reconstruction_;
+  nav_msgs::msg::Path::ConstSharedPtr pending_poses_;
+  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr optimized_sub_;
+  rclcpp::Subscription<Odom>::SharedPtr correction_odom_sub_;
+  rclcpp::Publisher<sfm::msg::MapRevision>::SharedPtr revision_pub_;
+  rclcpp::Service<sfm::srv::ApplyPoseGraph>::SharedPtr apply_poses_service_;
+  std::string reconstruction_error_,cache_error_;
+  uint64_t map_revision_{},reconstruction_count_{},replayed_observations_{},correction_merges_{},correction_splits_{};
+  uint64_t last_saved_revision_{std::numeric_limits<uint64_t>::max()};
   rclcpp::Publisher<sfm::msg::SceneGraph>::SharedPtr scene_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr scene_markers_pub_;
   std::unique_ptr<sfm::Segmentation> segmenter_;

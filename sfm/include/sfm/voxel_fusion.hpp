@@ -80,6 +80,7 @@ public:
         (!view->regions.empty() && (view->regions.type()!=CV_16UC1 || view->regions.size()!=view->depth.size()))))))
       throw std::invalid_argument("Fusion view requires finite camera geometry and matching metric images");
     ++frame_;
+    last_associations_.assign(confidence.size(),0);
     std::vector<std::map<uint32_t,size_t>> image_overlap(confidence.size());
     std::unordered_map<uint32_t,size_t> visible_support;
     if(view && (view->independent || frame_%config_.maintenance_interval==0))observeVisibility(*view,image_overlap,visible_support);
@@ -200,6 +201,7 @@ public:
       }
     }
     if(!view || view->independent)updateEdges(touched,view);
+    for(size_t i=0;i<associations.size();++i)if(auto id=root(associations[i]))last_associations_[i]=features_[id-1].uid;
     if(frame_%config_.maintenance_interval==0)maintain();
   }
   void maintain() {
@@ -279,6 +281,20 @@ public:
   std::vector<float> featureTable()const {std::vector<float> out;out.reserve(features_.size()*512);for(const auto&f:features_)for(float v:f.mean)out.push_back(f.norm>0?v/f.norm:0);return out;}
   size_t featureCount()const{return features_.size();}
   size_t candidateCount()const{return candidates_.size();}
+  const std::vector<uint32_t>&lastAssociations()const{return last_associations_;}
+  uint32_t highestRegionId()const{return next_uid_;}
+  std::vector<uint32_t> regionIds()const {std::vector<uint32_t> out;for(size_t i=0;i<features_.size();++i)if(root(i+1)==i+1)out.push_back(features_[i].uid);return out;}
+  std::vector<std::pair<uint32_t,uint32_t>> takeRegionAliases(){auto out=std::move(retired_regions_);retired_regions_.clear();return out;}
+  void relabelRegionIds(const std::map<uint32_t,uint32_t>&mapping,uint32_t highest) {
+    std::unordered_set<uint32_t> unique;
+    for(const auto&f:features_)if(!mapping.count(f.uid) || !mapping.at(f.uid) || !unique.insert(mapping.at(f.uid)).second)
+      throw std::invalid_argument("Region relabeling must be complete and one-to-one");
+    for(auto&f:features_)f.uid=mapping.at(f.uid);
+    auto relabel_edges=[&](auto&edges){std::decay_t<decltype(edges)> out;for(const auto &[pair,e]:edges)out[ordered(mapping.at(pair.first),mapping.at(pair.second))]=e;edges=std::move(out);};
+    relabel_edges(edges_);relabel_edges(merges_);
+    for(auto&id:last_associations_)if(id && mapping.count(id))id=mapping.at(id);else id=0;
+    next_uid_=highest;retired_regions_.clear();
+  }
   const FusionStats &stats()const{return stats_;}
   bool featureSaturated()const{return feature_saturated_;}
   bool saturated()const{return saturated_;}
@@ -295,6 +311,8 @@ private:
   std::unordered_map<Key,size_t,Hash> lookup_;std::unordered_map<Key,std::vector<size_t>,Hash> blocks_;
   std::unordered_map<Key,Candidate,Hash> candidates_;std::vector<Observation> points_;std::vector<size_t> free_;
   std::vector<Feature> features_;
+  std::vector<uint32_t> last_associations_;
+  std::vector<std::pair<uint32_t,uint32_t>> retired_regions_;
   std::unordered_map<Pair,Edge,PairHash> edges_,merges_;
   static Pair ordered(uint32_t a,uint32_t b){return {std::min(a,b),std::max(a,b)};}
   static void increment(uint32_t &v){if(v<std::numeric_limits<uint32_t>::max())++v;}
@@ -399,7 +417,7 @@ private:
     for(int d=0;d<512;++d)f.mean[d]=(f.mean[d]*wa+g.mean[d]*wb)/std::max(wa+wb,1e-8f);
     f.weight=wa+wb;f.norm=0;for(float x:f.mean)f.norm+=x*x;f.norm=std::sqrt(f.norm);f.observations=std::max(f.observations,g.observations);
     for(int i=0;i<g.views.size;++i)f.views.observe(g.views.positions[i].cast<double>(),config_.view_baseline);
-    f.qualified=f.qualified||g.qualified;g.parent=a;updateQuery(f);++stats_.merged;
+    f.qualified=f.qualified||g.qualified;g.parent=a;retired_regions_.emplace_back(g.uid,f.uid);updateQuery(f);++stats_.merged;
   }
   void updateEdges(const std::unordered_set<size_t>&touched,const FusionView*view) {
     for(auto index:touched) {

@@ -8,12 +8,15 @@ import yaml
 INPUTS = {'rgb': 'rgb/image', 'depth': 'depth/image',
           'camera_info': 'camera_info', 'odometry': 'odometry'}
 TF_TOPICS = {'tf': '/tf', 'tf_static': '/tf_static'}
+CORRECTION_TOPICS = {'optimized_path': 'poses/optimized', 'correction_odometry': 'odometry'}
 OUTPUTS = {'cloud': 'sfm/cloud', 'trajectory': 'sfm/trajectory',
            'map_graph': 'sfm/MapGraph', 'save_map': 'sfm/save_map',
            'labels': 'sfm/labels', 'overlay': 'sfm/overlay'}
 OUTPUTS['progress'] = 'sfm/progress'
 OUTPUTS['scene_graph'] = 'sfm/scene_graph'
 OUTPUTS['scene_graph_markers'] = 'sfm/scene_graph_markers'
+OUTPUTS['revision'] = 'sfm/revision'
+OUTPUTS['apply_pose_graph'] = 'sfm/apply_pose_graph'
 
 
 def _mapping(value, label):
@@ -48,7 +51,7 @@ def load_profile(path):
     if not isinstance(namespace, str) or not re.fullmatch(r'/?(?:[A-Za-z_][\w]*/?)*', namespace):
         raise ValueError('Invalid ROS node namespace')
     result['namespace'] = '/' + namespace.strip('/') if namespace.strip('/') else ''
-    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS, 'alignment': 'depth/overlay', 'depth_gpu': 'depth/gpu'}), ('outputs', OUTPUTS)]:
+    for key, defaults in [('topics', {**INPUTS, **TF_TOPICS, **CORRECTION_TOPICS, 'alignment': 'depth/overlay', 'depth_gpu': 'depth/gpu'}), ('outputs', OUTPUTS)]:
         routes = _mapping(result.get(key, {}), key)
         _keys(routes, defaults, key)
         result[key] = {**defaults, **routes}
@@ -178,6 +181,7 @@ def component_plan(profile, params_file=None, overrides=None, use_sim_time=False
                          remappings=[['rgb/image', profile['topics']['rgb']],['depth/gpu',profile['topics']['depth_gpu']]]))
     remappings = [[source, profile['topics'][key]] for key, source in INPUTS.items()]
     remappings += [['depth/gpu',profile['topics']['depth_gpu']]]
+    remappings += [['poses/optimized',profile['topics']['optimized_path']],['poses/odometry',profile['topics']['correction_odometry']]]
     remappings += tf_remaps
     remappings += [[source, profile['outputs'][key]] for key, source in OUTPUTS.items()]
     plan.append(dict(package='sfm', plugin='sfm::SemanticSfm', name='structure_from_motion',

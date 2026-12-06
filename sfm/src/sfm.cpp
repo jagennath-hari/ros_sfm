@@ -21,6 +21,11 @@ std::string jsonString(const std::string &value) {
   }
   out<<'"';return out.str();
 }
+Eigen::Isometry3d messagePose(const geometry_msgs::msg::Pose&p) {
+  Eigen::Quaterniond q(p.orientation.w,p.orientation.x,p.orientation.y,p.orientation.z);Eigen::Vector3d t(p.position.x,p.position.y,p.position.z);
+  if(!q.coeffs().allFinite() || q.norm()<1e-8 || !t.allFinite())throw std::invalid_argument("Invalid pose quaternion/translation");
+  Eigen::Isometry3d out=Eigen::Isometry3d::Identity();out.linear()=q.normalized().toRotationMatrix();out.translation()=t;return out;
+}
 }
 SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     : Node("structure_from_motion", options),
@@ -73,6 +78,15 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
       throw std::invalid_argument("Invalid feature capacity or cloud rate");
     map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap,fusion_config_);
     depth_consistency_=std::make_unique<sfm::DepthConsistency>(fusion_config_);
+    reconstruction_config_={leaf,min_depth_,max_depth_,size_t(capacity),size_t(feature_capacity),stride_,float(cosine),float(overlap),fusion_config_};
+    correction_enabled_=declare_parameter<bool>("enable_pose_correction",false);
+    optimized_frame_=declare_parameter<std::string>("optimized_frame","map");
+    const int history=declare_parameter<int>("pose_history_samples",200000);
+    const double pose_gap=declare_parameter<double>("pose_history_max_gap",.25);
+    const double cache_gib=declare_parameter<double>("observation_cache_gib",64.);
+    auto cache_directory=declare_parameter<std::string>("observation_cache_dir","");
+    if(history<2 || !std::isfinite(cache_gib) || cache_gib<=0 || cache_gib>1048576 || optimized_frame_.empty())throw std::invalid_argument("Invalid reconstruction cache/history settings");
+    if(correction_enabled_)pose_tracker_=std::make_unique<sfm::PoseCorrectionTracker>(history,pose_gap);
     declare_parameter<std::vector<double>>("query_embedding",std::vector<double>{});
     declare_parameter<std::string>("query_text","");
     parameter_callback_=add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>&params) {
@@ -84,11 +98,11 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
           if(p.get_name()=="query_text")p.as_string();
         }
         if(embedding)map_->setQuery(embedding->as_double_array());
-        if(embedding || std::any_of(params.begin(),params.end(),[](const auto&p){return p.get_name()=="query_text";}))last_saved_frames_=-1;
+        if(embedding || std::any_of(params.begin(),params.end(),[](const auto&p){return p.get_name()=="query_text";})){last_saved_frames_=-1;advanceRevision();}
       }catch(const std::exception&e){result.successful=false;result.reason=e.what();}
       return result;
     });
-    cloud_timer_=create_wall_timer(std::chrono::duration<double>(1.0/cloud_rate),[this]{publishCloud();});
+    cloud_timer_=create_wall_timer(std::chrono::duration<double>(1.0/cloud_rate),[this]{pollReconstruction();publishCloud();});
     if (gpu_semantics_ && (!model.empty() || device != "cuda" || bundle.empty()))
       throw std::invalid_argument("GPU semantics needs device=cuda and semantic_bundle, without model_path");
     if (!model.empty()) segmenter_ = std::make_unique<sfm::Segmentation>(model, device);
@@ -103,12 +117,36 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     }
     if(gpu_depth_ && !output_dir_.empty())std::filesystem::copy_file(
       std::filesystem::path(depth_bundle)/"manifest.yaml",std::filesystem::path(output_dir_)/"depth_model.yaml");
+    if(correction_enabled_) {
+      if(cache_directory.empty()) {
+        if(!output_dir_.empty())cache_directory=(std::filesystem::path(output_dir_)/"observations").string();
+        else {
+          auto base=std::filesystem::temp_directory_path()/("sfm-observations-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+          cache_directory=base.string();
+        }
+      }
+      journal_=std::make_unique<sfm::ObservationJournal>(cache_directory,uint64_t(cache_gib*(1ull<<30)));
+      optimized_sub_=create_subscription<nav_msgs::msg::Path>("poses/optimized",rclcpp::QoS(2).reliable(),
+        [this](nav_msgs::msg::Path::ConstSharedPtr path){if(corrections_frozen_)return;pending_poses_=std::move(path);std::string error;if(applyPoses(*pending_poses_,error))pending_poses_.reset();else reconstruction_error_=error;});
+      correction_odom_sub_=create_subscription<Odom>("poses/odometry",rclcpp::SensorDataQoS().keep_last(1000),
+        [this](Odom::ConstSharedPtr odom){try {
+          if(odom->header.frame_id.empty() || odom->child_frame_id.empty())throw std::invalid_argument("Correction odometry needs world/body frames");
+          if((!correction_source_.empty() && correction_source_!=odom->header.frame_id) || (!correction_body_.empty() && correction_body_!=odom->child_frame_id))throw std::invalid_argument("Correction odometry frames changed");
+          correction_source_=odom->header.frame_id;correction_body_=odom->child_frame_id;
+          pose_tracker_->observe({rclcpp::Time(odom->header.stamp).nanoseconds(),messagePose(odom->pose.pose)});
+        }catch(const std::exception&e){reconstruction_error_=e.what();RCLCPP_ERROR_THROTTLE(get_logger(),*get_clock(),2000,"Correction odometry rejected: %s",e.what());}});
+      apply_poses_service_=create_service<sfm::srv::ApplyPoseGraph>("sfm/apply_pose_graph",
+        [this](const std::shared_ptr<sfm::srv::ApplyPoseGraph::Request>request,std::shared_ptr<sfm::srv::ApplyPoseGraph::Response>response){
+          response->success=applyPoses(request->path,response->message);response->pose_revision=pose_tracker_->field().revision;
+          if(response->success){pending_poses_.reset();if(request->freeze)corrections_frozen_=true;}});
+    }
     const auto output_qos = rclcpp::QoS(1).reliable().transient_local();
     cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("sfm/cloud", output_qos);
     path_pub_ = create_publisher<nav_msgs::msg::Path>("sfm/trajectory", output_qos);
     graph_pub_ = create_publisher<sfm::msg::MapGraph>("sfm/MapGraph", output_qos);
     scene_pub_=create_publisher<sfm::msg::SceneGraph>("sfm/scene_graph",output_qos);
     scene_markers_pub_=create_publisher<visualization_msgs::msg::MarkerArray>("sfm/scene_graph_markers",output_qos);
+    revision_pub_=create_publisher<sfm::msg::MapRevision>("sfm/revision",output_qos);
     labels_pub_ = create_publisher<Image>("sfm/labels", rclcpp::SensorDataQoS().keep_last(1));
     overlay_pub_ = create_publisher<Image>("sfm/overlay", rclcpp::SensorDataQoS().keep_last(1));
     progress_pub_ = create_publisher<std_msgs::msg::Header>("sfm/progress", rclcpp::QoS(10).reliable());
@@ -173,18 +211,135 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
 
 SemanticSfm::~SemanticSfm() { save(); }
 
+bool SemanticSfm::applyPoses(const nav_msgs::msg::Path&path,std::string&message) {
+  try {
+    if(!correction_enabled_)throw std::runtime_error("Pose correction is disabled");
+    if(path.header.frame_id!=optimized_frame_)throw std::invalid_argument("Optimized path frame differs from optimized_frame");
+    std::vector<sfm::TimedPose> poses;poses.reserve(path.poses.size());
+    for(const auto&p:path.poses) {
+      if(!p.header.frame_id.empty() && p.header.frame_id!=path.header.frame_id)throw std::invalid_argument("Optimized path contains inconsistent pose frames");
+      poses.push_back({rclcpp::Time(p.header.stamp).nanoseconds(),messagePose(p.pose)});
+    }
+    bool changed=pose_tracker_->update(poses);reconstruction_error_.clear();
+    if(changed) {
+      if(journal_->entries().empty())applied_field_=pose_tracker_->field();
+      else launchReconstruction();
+      RCLCPP_INFO(get_logger(),"Accepted optimized trajectory revision %lu (%zu anchors)",pose_tracker_->field().revision,poses.size());
+    }
+    message=changed?"Optimized poses accepted; reconstruction scheduled":"Optimized poses already known";return true;
+  }catch(const std::exception&e){message=e.what();return false;}
+}
+
+void SemanticSfm::launchReconstruction() {
+  if(!correction_enabled_ || reconstruction_.valid() || ready_reconstruction_ || journal_->entries().empty() ||
+     applied_field_.revision==pose_tracker_->field().revision)return;
+  auto entries=journal_->entries();auto field=pose_tracker_->field();auto config=reconstruction_config_;auto lineage=observation_regions_;
+  reconstruction_error_.clear();
+  reconstruction_=std::async(std::launch::async,[entries=std::move(entries),field=std::move(field),config,lineage=std::move(lineage)]()mutable {
+    return sfm::rebuildObservations(entries,std::move(field),config,lineage);
+  });
+  publishRevision();
+}
+
+void SemanticSfm::pollReconstruction(bool finish) {
+  if(!correction_enabled_)return;
+  if(pending_poses_) {
+    std::string error;if(applyPoses(*pending_poses_,error))pending_poses_.reset();else {
+      reconstruction_error_=error;
+      if(finish)throw std::runtime_error("Pending optimized poses cannot be applied: "+error);
+    }
+  }
+  if(!reconstruction_error_.empty() && !pending_poses_){if(finish)throw std::runtime_error(reconstruction_error_);return;}
+  try {
+    do {
+      if(reconstruction_.valid()) {
+        if(!finish && reconstruction_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        ready_reconstruction_=reconstruction_.get();
+      }
+      if(ready_reconstruction_) {
+        if(ready_reconstruction_->field.revision!=pose_tracker_->field().revision) {
+          ready_reconstruction_.reset();launchReconstruction();continue;
+        }
+        size_t budget=finish?std::numeric_limits<size_t>::max():4;
+        while(ready_reconstruction_->count<journal_->entries().size() && budget--)
+          sfm::replayObservation(*ready_reconstruction_,sfm::ObservationJournal::read(journal_->entries()[ready_reconstruction_->count]),reconstruction_config_,&observation_regions_[ready_reconstruction_->count]);
+        if(ready_reconstruction_->count==journal_->entries().size()) {
+          auto product=std::move(*ready_reconstruction_);ready_reconstruction_.reset();commitReconstruction(std::move(product));
+        }
+      }
+      if(!reconstruction_.valid() && !ready_reconstruction_ && applied_field_.revision!=pose_tracker_->field().revision)launchReconstruction();
+    }while(finish && (reconstruction_.valid() || ready_reconstruction_));
+    if(finish && !reconstruction_error_.empty())throw std::runtime_error(reconstruction_error_);
+  }catch(const std::exception&e) {
+    ready_reconstruction_.reset();reconstruction_error_=e.what();
+    RCLCPP_ERROR(get_logger(),"Correction-aware reconstruction failed: %s",e.what());if(finish)throw;
+  }
+}
+
+void SemanticSfm::setTrajectory(const std::vector<sfm::TimedPose>&poses) {
+  path_.poses.clear();graph_.poses.clear();graph_.poses_id.clear();
+  for(size_t i=0;i<poses.size();++i) {
+    geometry_msgs::msg::PoseStamped pose;pose.header.stamp=rclcpp::Time(poses[i].stamp);pose.header.frame_id=cloud_header_.frame_id;
+    const auto&t=poses[i].pose.translation();Eigen::Quaterniond q(poses[i].pose.linear());
+    pose.pose.position.x=t.x();pose.pose.position.y=t.y();pose.pose.position.z=t.z();
+    pose.pose.orientation.x=q.x();pose.pose.orientation.y=q.y();pose.pose.orientation.z=q.z();pose.pose.orientation.w=q.w();
+    path_.poses.push_back(pose);graph_.poses.push_back(pose.pose);graph_.poses_id.push_back(i);
+  }
+  path_.header=cloud_header_;graph_.header=cloud_header_;
+  graph_.map_to_odom=tf2::eigenToTransform(applied_field_.correction(poses.empty()?0:poses.back().stamp)).transform;
+}
+
+void SemanticSfm::commitReconstruction(sfm::ReplayProduct product) {
+  map_->maintain();sfm::collectAliases(*map_,region_aliases_);
+  region_transfer_=sfm::preserveRegionIdentity(product,*map_,region_aliases_);
+  for(const auto &[from,to]:region_transfer_.aliases)region_aliases_[from]=sfm::canonicalRegion(to,region_aliases_);
+  correction_merges_+=region_transfer_.merges;correction_splits_+=region_transfer_.splits;
+  map_=std::move(product.map);depth_consistency_=std::move(product.gate);applied_field_=std::move(product.field);
+  observation_regions_=std::move(product.assignments);
+  map_->setQuery(get_parameter("query_embedding").as_double_array());feature_rows_=map_->featureCount();
+  ++reconstruction_count_;replayed_observations_+=product.count;reconstruction_error_.clear();
+  advanceRevision();setTrajectory(product.trajectory);
+  path_pub_->publish(path_);graph_pub_->publish(graph_);publishCloud();
+  RCLCPP_INFO(get_logger(),"Committed map revision %lu with pose revision %lu: %zu observations replayed, %zu region merges, %zu splits",
+    map_revision_,applied_field_.revision,product.count,region_transfer_.merges,region_transfer_.splits);
+}
+
+void SemanticSfm::advanceRevision(const std_msgs::msg::Header*source) {
+  auto previous=rclcpp::Time(cloud_header_.stamp).nanoseconds();
+  if(source)cloud_header_=*source;
+  if(correction_enabled_)cloud_header_.frame_id=optimized_frame_;
+  auto stamp=rclcpp::Time(cloud_header_.stamp).nanoseconds();
+  if(stamp<=previous && !cloud_header_.frame_id.empty())cloud_header_.stamp=rclcpp::Time(previous+1);
+  ++map_revision_;
+}
+
+void SemanticSfm::publishRevision() {
+  if(!revision_pub_ || cloud_header_.frame_id.empty() || !rclcpp::ok(get_node_base_interface()->get_context()))return;
+  sfm::msg::MapRevision message;message.header=cloud_header_;message.map_revision=map_revision_;message.pose_revision=applied_field_.revision;
+  message.observations=journal_?journal_->entries().size():processed_;message.rebuilding=reconstruction_.valid() || ready_reconstruction_.has_value();
+  message.status=!cache_error_.empty()?cache_error_:!reconstruction_error_.empty()?reconstruction_error_:message.rebuilding?"rebuilding":"consistent";revision_pub_->publish(message);
+}
+
 bool SemanticSfm::save() {
-    if (output_dir_.empty() || last_saved_frames_ == processed_) return true;
+    if (output_dir_.empty())return true;
     try {
+      if(!cache_error_.empty())throw std::runtime_error(cache_error_);
+      pollReconstruction(true);
+      if(last_saved_frames_==processed_ && last_saved_revision_==map_revision_)return true;
       if (processed_ == 0) throw std::runtime_error("No valid frames processed; no map to export");
-      map_->maintain();feature_rows_=map_->featureCount();publishCloud();
+      map_->maintain();sfm::collectAliases(*map_,region_aliases_);feature_rows_=map_->featureCount();advanceRevision();
+      path_.header=cloud_header_;graph_.header=cloud_header_;publishCloud();
+      std::ostringstream name;name<<"revision-"<<std::setw(20)<<std::setfill('0')<<map_revision_;
+      const auto root=std::filesystem::path(output_dir_);auto final=root/"revisions"/name.str();auto staging=final;staging+=".tmp";
+      if(std::filesystem::exists(staging))std::filesystem::remove_all(staging);
+      std::filesystem::create_directories(staging);const auto destination=staging.string();
       const auto saved_cloud = map_->cloud();
       const auto featured=std::count_if(saved_cloud.begin(),saved_cloud.end(),[](const auto&p){return p.feature_id!=0;});
       const auto labeled = std::count_if(saved_cloud.begin(), saved_cloud.end(), [](const auto &point) { return point.label != 0; });
-      if (pcl::io::savePCDFileBinary(output_dir_ + "/map.pcd", saved_cloud) != 0) {
+      if (pcl::io::savePCDFileBinary(destination + "/map.pcd", saved_cloud) != 0) {
         throw std::runtime_error("PCD export failed");
       }
-      std::ofstream trajectory(output_dir_ + "/trajectory.tum");
+      std::ofstream trajectory(destination + "/trajectory.tum");
       trajectory << std::fixed << std::setprecision(9);
       for (const auto &p : path_.poses) {
         const auto &t = p.pose.position;
@@ -197,11 +352,11 @@ bool SemanticSfm::save() {
       if (!trajectory) throw std::runtime_error("Trajectory export failed");
       if (gpu_semantics_) {
         auto features=map_->featureTable();feature_rows_=map_->featureCount();
-        std::ofstream archive(output_dir_+"/region_features.f32",std::ios::binary|std::ios::trunc);
+        std::ofstream archive(destination+"/region_features.f32",std::ios::binary|std::ios::trunc);
         archive.write(reinterpret_cast<const char *>(features.data()),features.size()*sizeof(float));archive.close();
         if(!archive)throw std::runtime_error("Fused feature table export failed");
-        std::ofstream metadata(output_dir_+"/features.yaml");
-        metadata << "schema_version: 4\nembedding_dim: 512\nfeature_rows: " << feature_rows_
+        std::ofstream metadata(destination+"/features.yaml");
+        metadata << "schema_version: 5\nmap_revision: " << map_revision_ << "\npose_revision: " << applied_field_.revision << "\nembedding_dim: 512\nfeature_rows: " << feature_rows_
           << "\nfeature_index_field: feature_id\nindex_base: 1\nunknown_id: 0\n"
           << "storage: little-endian float32 row-major unit-normalized\n"
           << "semantic_confidence: bounded weighted temporal agreement\n"
@@ -213,9 +368,9 @@ bool SemanticSfm::save() {
         metadata << "]\n";metadata.close();
         if(!metadata)throw std::runtime_error("Feature metadata export failed");
       }
-      const auto scene=map_->scene();saveScene(scene);
+      const auto scene=map_->scene();saveScene(scene,destination);
       const auto &fusion=map_->stats();const auto &gate=depth_consistency_->stats();
-      std::ofstream report(output_dir_ + "/run.json");
+      std::ofstream report(destination + "/run.json");
       report << "{\n  \"processed_frames\": " << processed_
         << ",\n  \"rejected_frames\": " << rejected_
         << ",\n  \"map_points\": " << saved_cloud.size()
@@ -239,10 +394,31 @@ bool SemanticSfm::save() {
         << ",\n  \"depth_boundary_rejections\": " << gate.boundary
         << ",\n  \"depth_temporal_rejections\": " << gate.temporal
         << ",\n  \"depth_lidar_anchor_rejections\": " << gate.anchor
+        << ",\n  \"map_revision\": " << map_revision_
+        << ",\n  \"pose_revision\": " << applied_field_.revision
+        << ",\n  \"pose_correction_enabled\": " << (correction_enabled_?"true":"false")
+        << ",\n  \"cached_observations\": " << (journal_?journal_->entries().size():0)
+        << ",\n  \"observation_cache_bytes\": " << (journal_?journal_->bytes():0)
+        << ",\n  \"reconstruction_rebuilds\": " << reconstruction_count_
+        << ",\n  \"replayed_observations\": " << replayed_observations_
+        << ",\n  \"regions_merged_after_correction\": " << correction_merges_
+        << ",\n  \"regions_split_after_correction\": " << correction_splits_
         << ",\n  \"embedding_dim\": " << (gpu_semantics_ ? 512 : 0) << "\n}\n";
       report.close();
       if (!report) throw std::runtime_error("Report export failed");
-      last_saved_frames_ = processed_;
+      std::filesystem::rename(staging,final);
+      for(const auto&entry:std::filesystem::directory_iterator(final))if(entry.is_regular_file()) {
+        auto link=root/entry.path().filename();auto target=std::filesystem::path("current")/entry.path().filename();
+        if(std::filesystem::is_symlink(link)) {if(std::filesystem::read_symlink(link)!=target)throw std::runtime_error("Unexpected export symlink target");}
+        else if(std::filesystem::exists(link))throw std::runtime_error("Refusing to overwrite an unrelated export file");
+        else std::filesystem::create_symlink(target,link);
+      }
+      auto next=root/"current.next";
+      if(std::filesystem::is_symlink(next))std::filesystem::remove(next);
+      else if(std::filesystem::exists(next))throw std::runtime_error("Unexpected current.next export path");
+      std::filesystem::create_directory_symlink(std::filesystem::path("revisions")/name.str(),next);
+      std::filesystem::rename(next,root/"current");
+      last_saved_frames_ = processed_;last_saved_revision_=map_revision_;
       RCLCPP_INFO(get_logger(), "Saved map, camera trajectory and run counts to %s", output_dir_.c_str());
       return true;
     } catch (const std::exception &e) {
@@ -255,11 +431,11 @@ void SemanticSfm::publishCloud() {
   if(cloud_header_.frame_id.empty() || !cloud_pub_ || !rclcpp::ok(get_node_base_interface()->get_context()))return;
   auto cloud=std::make_unique<sensor_msgs::msg::PointCloud2>();
   pcl::toROSMsg(map_->cloud(),*cloud);cloud->header=cloud_header_;cloud_pub_->publish(std::move(cloud));
-  publishScene(map_->scene());
+  publishScene(map_->scene());publishRevision();
 }
 
 void SemanticSfm::publishScene(const sfm::Scene &scene) {
-  sfm::msg::SceneGraph message;message.header=cloud_header_;
+  sfm::msg::SceneGraph message;message.header=cloud_header_;message.map_revision=map_revision_;message.pose_revision=applied_field_.revision;
   auto point=[](const Eigen::Vector3d&v){geometry_msgs::msg::Point p;p.x=v.x();p.y=v.y();p.z=v.z();return p;};
   std::map<uint32_t,geometry_msgs::msg::Point> centres;
   for(const auto&n:scene.regions) {
@@ -285,10 +461,10 @@ void SemanticSfm::publishScene(const sfm::Scene &scene) {
   markers.markers.push_back(edges);scene_markers_pub_->publish(markers);
 }
 
-void SemanticSfm::saveScene(const sfm::Scene &scene) {
-  std::ofstream output(output_dir_+"/scene_graph.json");output<<std::setprecision(9);
+void SemanticSfm::saveScene(const sfm::Scene &scene,const std::string&destination) {
+  std::ofstream output(destination+"/scene_graph.json");output<<std::setprecision(9);
   auto vector=[&](const Eigen::Vector3d&v){output<<'['<<v.x()<<','<<v.y()<<','<<v.z()<<']';};
-  output<<"{\n  \"schema_version\": 1,\n  \"coordinate_frame\": "<<jsonString(cloud_header_.frame_id)<<",\n  \"region_id_field\": \"region_id\",\n  \"regions\": [";
+  output<<"{\n  \"schema_version\": 1,\n  \"map_revision\": "<<map_revision_<<",\n  \"pose_revision\": "<<applied_field_.revision<<",\n  \"coordinate_frame\": "<<jsonString(cloud_header_.frame_id)<<",\n  \"region_id_field\": \"region_id\",\n  \"regions\": [";
   for(size_t i=0;i<scene.regions.size();++i) {
     const auto&n=scene.regions[i];if(i)output<<',';
     output<<"\n    {\"region_id\":"<<n.id<<",\"feature_id\":"<<n.feature_id<<",\"centroid\":";vector(n.centroid);
@@ -301,18 +477,42 @@ void SemanticSfm::saveScene(const sfm::Scene &scene) {
     output<<"\n    {\"source\":"<<e.source<<",\"target\":"<<e.target<<",\"relation\":\"near\",\"observations\":"<<e.observations<<'}';
   }
   output<<"\n  ]\n}\n";output.close();if(!output)throw std::runtime_error("Scene graph export failed");
-  std::ofstream config(output_dir_+"/fusion.yaml");
+  std::ofstream config(destination+"/fusion.yaml");
   config<<"schema_version: 1\npolicy: multi_view_confirmation_and_geometry_feature_regions\n";
   for(const auto&name:{"prediction_confirmation_views","semantic_confirmation_views","max_candidate_voxels","candidate_ttl_frames","fusion_maintenance_interval","max_scene_edges",
       "confirmation_baseline","depth_consistency_absolute","depth_consistency_relative","surface_normal_cosine","region_merge_cosine","surface_contradiction_limit",
-      "association_cosine","association_overlap","minimum_semantic_agreement","leaf_size","max_voxels","max_feature_regions"})
+      "association_cosine","association_overlap","minimum_semantic_agreement","leaf_size","max_voxels","max_feature_regions",
+      "enable_pose_correction","optimized_frame","pose_history_samples","pose_history_max_gap","observation_cache_gib"})
     config<<name<<": "<<get_parameter(name).value_to_string()<<'\n';
   config<<"depth_weight_is_calibrated_uncertainty: false\nrelations: [near]\n";config.close();if(!config)throw std::runtime_error("Fusion configuration export failed");
+  std::ofstream revision(destination+"/revision.json");revision<<std::setprecision(17);
+  revision<<"{\n  \"schema_version\":1,\n  \"map_revision\":"<<map_revision_<<",\n  \"pose_revision\":"<<applied_field_.revision
+    <<",\n  \"coordinate_frame\":"<<jsonString(cloud_header_.frame_id)<<",\n  \"source_frame\":"<<jsonString(input_frame_)
+    <<",\n  \"source_body\":"<<jsonString(input_body_)<<",\n  \"correction_body\":"<<jsonString(correction_body_)<<",\n  \"observations\":"<<(journal_?journal_->entries().size():0)
+    <<",\n  \"cache_bytes\":"<<(journal_?journal_->bytes():0)<<",\n  \"cache_relative_to_run\":"
+    <<jsonString(journal_?std::filesystem::relative(journal_->directory(),output_dir_).string():"")
+    <<",\n  \"interpolation\":\"linear translation and quaternion slerp of map-from-odometry corrections; endpoint hold\",\n  \"correction_anchors\":[";
+  for(size_t i=0;i<applied_field_.anchors.size();++i) {
+    const auto&a=applied_field_.anchors[i];if(i)revision<<',';revision<<"{\"stamp_ns\":"<<a.stamp<<",\"matrix_column_major\":[";
+    for(int j=0;j<16;++j){if(j)revision<<',';revision<<a.pose.matrix().data()[j];}revision<<"]}";
+  }
+  revision<<"],\n  \"region_correspondences\":[";
+  for(size_t i=0;i<region_transfer_.correspondences.size();++i) {
+    const auto&c=region_transfer_.correspondences[i];if(i)revision<<',';
+    revision<<"{\"previous_region_id\":"<<c.previous<<",\"current_region_id\":"<<c.current<<",\"shared_observations\":"<<c.observations<<'}';
+  }
+  revision<<"],\n  \"region_aliases\":[";bool first=true;
+  for(const auto &[from,to]:region_aliases_){if(!first)revision<<',';first=false;revision<<'['<<from<<','<<sfm::canonicalRegion(to,region_aliases_)<<']';}
+  revision<<"],\n  \"observation_region_lineage\":\"observation_regions.u32\",\n  \"lineage_layout\":\"little-endian uint64 frame_count; per frame uint32 region_count and that many uint32 persistent IDs\"\n}\n";revision.close();if(!revision)throw std::runtime_error("Reconstruction revision export failed");
+  std::ofstream lineage(destination+"/observation_regions.u32",std::ios::binary);uint64_t count=observation_regions_.size();lineage.write(reinterpret_cast<const char*>(&count),sizeof(count));
+  for(const auto&frame:observation_regions_){uint32_t size=frame.size();lineage.write(reinterpret_cast<const char*>(&size),sizeof(size));lineage.write(reinterpret_cast<const char*>(frame.data()),frame.size()*sizeof(uint32_t));}
+  lineage.close();if(!lineage)throw std::runtime_error("Observation lineage export failed");
 }
 
 void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSharedPtr &depth,
                const Odom::ConstSharedPtr &odom) {
     try {
+      pollReconstruction();
       if (processed_ >= max_frames_) throw std::runtime_error("max_frames reached; stop playback and export");
       if (!info_) throw std::runtime_error("Waiting for CameraInfo");
       if (rgb->header.frame_id.empty() || odom->child_frame_id.empty() || odom->header.frame_id.empty()) {
@@ -322,7 +522,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
           info_->width != rgb->width || info_->height != rgb->height) {
         throw std::runtime_error("Depth and CameraInfo must be registered to the RGB optical frame and dimensions");
       }
-      if (!path_.header.frame_id.empty() && path_.header.frame_id != odom->header.frame_id) {
+      if (!input_frame_.empty() && (input_frame_ != odom->header.frame_id || input_body_ != odom->child_frame_id)) {
         throw std::runtime_error("Odometry world frame changed during a run");
       }
       if (!path_.poses.empty() && rclcpp::Time(rgb->header.stamp) <= rclcpp::Time(path_.poses.back().header.stamp)) {
@@ -345,7 +545,12 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
         body_from_camera = tf2::transformToEigen(buffer_.lookupTransform(
           odom->child_frame_id, rgb->header.frame_id, rclcpp::Time(rgb->header.stamp)));
       }
-      const Eigen::Isometry3d pose = world_from_body * body_from_camera;
+      input_frame_=odom->header.frame_id;input_body_=odom->child_frame_id;
+      if(correction_enabled_ && !correction_source_.empty() && correction_source_!=input_frame_)
+        throw std::runtime_error("Correction and image odometry must share the original world frame");
+      const Eigen::Isometry3d original_pose=world_from_body*body_from_camera;
+      const int64_t stamp=rclcpp::Time(rgb->header.stamp).nanoseconds();
+      const Eigen::Isometry3d pose=correction_enabled_?applied_field_.apply(stamp,original_pose):original_pose;
       auto color = cv_bridge::toCvShare(rgb, "bgr8");
       cv_bridge::CvImageConstPtr depth_cv;
       cv::Mat depth_weight,depth_source,prediction;
@@ -382,17 +587,17 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       else metric_depth=depth_cv->image;
       if(depth_weight.empty())depth_weight=cv::Mat(metric_depth.size(),CV_32FC1,cv::Scalar(1));
       if(depth_source.empty())depth_source=cv::Mat(metric_depth.size(),CV_8UC1,cv::Scalar(1));
-      sfm::FusionView view{pose,metric_depth,depth_weight,depth_source,regions,p[0],p[5],p[2],p[6],max_depth_};
-      view.stamp=rclcpp::Time(rgb->header.stamp).seconds();
-      auto filtered=depth_consistency_->filter(view,prediction);
-      view.weight=filtered.weight;view.regions=filtered.regions;view.independent=filtered.independent;
-      std::vector<uint16_t> observed_regions;
-      std::vector<Eigen::Vector3f> normals;
-      auto local = sfm::project(color->image, depth_cv->image, labels,
-        p[0], p[5], p[2], p[6], stride_, min_depth_, max_depth_, pose,
-        filtered.regions, gpu_semantics_ ? &observed_regions : nullptr, filtered.weight,depth_source,filtered.normals,&normals);
-      std::vector<uint64_t> local_regions(observed_regions.begin(),observed_regions.end());
-      map_->integrate(local,local_regions,embeddings,confidence,&view,normals);
+      sfm::ObservationRecord observation;
+      observation.stamp=stamp;observation.original_pose=original_pose;observation.camera_frame=rgb->header.frame_id;
+      observation.fx=p[0];observation.fy=p[5];observation.cx=p[2];observation.cy=p[6];
+      observation.bgr=color->image;observation.depth=metric_depth;observation.weight=depth_weight;observation.source=depth_source;
+      observation.prediction=prediction;observation.regions=regions;observation.labels=labels;observation.embeddings=embeddings;observation.confidence=confidence;
+      sfm::fuseObservation(*map_,*depth_consistency_,observation,pose,reconstruction_config_);
+      sfm::collectAliases(*map_,region_aliases_);
+      if(journal_) {
+        observation.prior_regions=map_->lastAssociations();for(auto&id:observation.prior_regions)if(id)id=sfm::canonicalRegion(id,region_aliases_);
+        try {journal_->append(observation);observation_regions_.push_back(observation.prior_regions);}catch(const std::exception&e){cache_error_=e.what();RCLCPP_FATAL(get_logger(),"Correction history cannot be retained: %s",e.what());rclcpp::shutdown();throw;}
+      }
       if (gpu_semantics_) {
         feature_rows_=map_->featureCount();
         if(map_->featureSaturated())RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),10000,"Feature bank capacity reached; new groups remain unknown");
@@ -410,9 +615,9 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
           cv::FONT_HERSHEY_SIMPLEX,.5,cv::Scalar(255,255,255),1,cv::LINE_AA);
         overlay_pub_->publish(*cv_bridge::CvImage(rgb->header, "bgr8", overlay).toImageMsg());
       }
-      cloud_header_=rgb->header;cloud_header_.frame_id=odom->header.frame_id;
+      advanceRevision(&rgb->header);if(!correction_enabled_)cloud_header_.frame_id=odom->header.frame_id;
       geometry_msgs::msg::PoseStamped camera_pose;
-      camera_pose.header = cloud_header_;
+      camera_pose.header = rgb->header;camera_pose.header.frame_id=cloud_header_.frame_id;
       camera_pose.pose.position.x = pose.translation().x();
       camera_pose.pose.position.y = pose.translation().y();
       camera_pose.pose.position.z = pose.translation().z();
@@ -423,7 +628,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       path_.poses.push_back(camera_pose);
       path_pub_->publish(path_);
       graph_.header = camera_pose.header;
-      graph_.map_to_odom.rotation.w = 1.0;
+      graph_.map_to_odom=tf2::eigenToTransform(applied_field_.correction(stamp)).transform;
       graph_.poses_id.push_back(static_cast<int32_t>(processed_));
       graph_.poses.push_back(camera_pose.pose);
       graph_pub_->publish(graph_);

@@ -100,7 +100,7 @@ def main():
         args.bag = str(bag_view)
         semantic_output = root/'semantic_map'
         print('Live pipeline: RKO-LIO + graph SLAM + RGB-D projection + semantic mapping', flush=True)
-        print('Semantic map uses live odometry; earlier fused points are not rebuilt after loop closure.', flush=True)
+        print('Optimized poses rebuild RGB/semantic geometry and region associations from cached observations.', flush=True)
     else:
         semantic_output = Path(args.output)
     profile_path = profile_path if live_dataset else args.profile or str(Path(get_package_share_directory('sfm_bringup'),
@@ -115,7 +115,7 @@ def main():
     plan = component_plan(profile, args.params, overrides, use_sim_time=bool(args.bag))
     # Match the viewer to effective component settings, including parameter-file
     # overrides, rather than only the settings originally present in the profile.
-    for backend in ('use_gpu_depth', 'use_gpu_semantics'):
+    for backend in ('use_gpu_depth', 'use_gpu_semantics', 'enable_pose_correction'):
         profile['mapper'][backend] = plan[-1]['parameters'].get(backend, False)
     if args.device == 'cuda':
         import torch
@@ -126,6 +126,10 @@ def main():
 
     container = player = observer = save_client = rviz = semantic_stop_client = None
     depth_stop_client=None
+    optimized_path = [None]
+    optimized_events = [0]
+    final_pose_revision = [None]
+    optimized_subscription = None
     rviz_subscription = None
     rviz_frame = None
     rviz_tracked_frame = None
@@ -222,9 +226,26 @@ def main():
             scene=json.loads((semantic/'scene_graph.json').read_text())
             if scene.get('schema_version')!=1 or len(scene.get('regions',[]))!=report.get('scene_regions') or not (semantic/'fusion.yaml').is_file():
                 raise RuntimeError('Scene graph/fusion export contract missing')
+            revision=json.loads((semantic/'revision.json').read_text())
+            if (revision['map_revision']!=report['map_revision'] or revision['pose_revision']!=report['pose_revision'] or
+                scene['map_revision']!=revision['map_revision'] or scene['pose_revision']!=revision['pose_revision']):
+                raise RuntimeError('Map, scene graph and reconstruction revisions disagree')
+            if profile['mapper'].get('enable_pose_correction',False) and (not report.get('pose_revision') or not report.get('reconstruction_rebuilds')):
+                raise RuntimeError('Final optimized poses were not incorporated into the semantic map')
+            if final_pose_revision[0] is not None and report['pose_revision']!=final_pose_revision[0]:
+                raise RuntimeError('Exported semantic map does not match the final SLAM pose revision')
 
     try:
         observer = rclpy.create_node(f'sfm_runner_{uuid.uuid4().hex[:8]}')
+        if profile['mapper'].get('enable_pose_correction',False):
+            from nav_msgs.msg import Path as RosPath
+            from rclpy.qos import QoSProfile,ReliabilityPolicy
+            def optimized_received(message):
+                if message.poses:
+                    optimized_path[0]=message
+                    optimized_events[0]+=1
+            optimized_subscription=observer.create_subscription(RosPath,resolve_name(profile,profile['topics']['optimized_path']),optimized_received,
+                QoSProfile(depth=2,reliability=ReliabilityPolicy.RELIABLE))
         container_name = f'sfm_container_{uuid.uuid4().hex[:8]}'
         executable = Path(get_package_prefix('rclcpp_components'), 'lib',
                           'rclcpp_components', 'component_container_mt')
@@ -334,17 +355,7 @@ def main():
             except Exception as error:
                 if failure is None:
                     failure = error
-        if mapper_loaded and container is not None and container.poll() is None:
-            try:
-                if save_client is None or not save_client.wait_for_service(timeout_sec=5):
-                    raise RuntimeError('Map export service unavailable')
-                response = wait_response(save_client.call_async(Trigger.Request()), timeout=30,
-                                         allow_interrupted=True)
-                if not response.success:
-                    raise RuntimeError('Map export failed; inspect rejected input frames')
-            except Exception as error:
-                if failure is None:
-                    failure = error
+        optimization_before_finish=optimized_events[0]
         if container is not None and container.poll() is None:
             from std_srvs.srv import Empty
             for spec in profile['finish_services']:
@@ -360,6 +371,36 @@ def main():
                 except Exception as error:
                     if failure is None:
                         failure = error
+        if mapper_loaded and container is not None and container.poll() is None and profile['mapper'].get('enable_pose_correction',False):
+            try:
+                if live_dataset or profile['finish_services']:
+                    deadline=time.monotonic()+(15 if live_dataset else 2)
+                    while optimized_events[0]<=optimization_before_finish and time.monotonic()<deadline:
+                        rclpy.spin_once(observer,timeout_sec=.1)
+                    if live_dataset and optimized_events[0]<=optimization_before_finish:
+                        raise RuntimeError('The SLAM final save did not publish an optimized trajectory')
+                if optimized_path[0] is not None:
+                    from sfm.srv import ApplyPoseGraph
+                    client=observer.create_client(ApplyPoseGraph,resolve_name(profile,profile['outputs']['apply_pose_graph']))
+                    if not client.wait_for_service(timeout_sec=5):raise RuntimeError('Correction handoff service unavailable')
+                    request=ApplyPoseGraph.Request();request.path=optimized_path[0];request.freeze=True
+                    response=wait_response(client.call_async(request),timeout=30,allow_interrupted=True)
+                    if not response.success:raise RuntimeError('Final optimized trajectory rejected: '+response.message)
+                    final_pose_revision[0]=response.pose_revision
+                    print(f'Final pose revision {response.pose_revision} accepted; waiting for consistent map/scene export.',flush=True)
+            except Exception as error:
+                if failure is None:failure=error
+        if mapper_loaded and container is not None and container.poll() is None:
+            try:
+                if save_client is None or not save_client.wait_for_service(timeout_sec=5):
+                    raise RuntimeError('Map export service unavailable')
+                response = wait_response(save_client.call_async(Trigger.Request()), timeout=1800,
+                                         allow_interrupted=True)
+                if not response.success:
+                    raise RuntimeError('Map export failed; inspect rejected input frames')
+            except Exception as error:
+                if failure is None:
+                    failure = error
         if failure is None and live_dataset:
             try:
                 verify_dataset_exports()
@@ -391,12 +432,15 @@ def main():
     if live_dataset:
         root = Path(args.output)
         revision = Path('/opt/lidar_slam/share/integration/revision').read_text().strip()
+        semantic_report=json.loads((root/'semantic_map'/'run.json').read_text())
         (root/'pipeline.json').write_text(json.dumps({
             'dataset': args.dataset, 'lidar_slam_revision': revision, 'playback_rate': args.rate,
             'rmw_implementation': rmw_implementation,
             'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
             'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',
-            'semantic_history_rebuilt_after_loop_closure': False,
+            'optimized_pose_source': resolve_name(profile,profile['topics']['optimized_path']),
+            'semantic_history_rebuilt_after_loop_closure': semantic_report.get('reconstruction_rebuilds',0)>0,
+            'map_revision': semantic_report.get('map_revision'), 'pose_revision': semantic_report.get('pose_revision'),
             'segmentation_model_supplied': bool(args.model or bundle),
             'semantics': args.semantics, 'semantic_bundle': bundle,
             'depth_source': args.depth_source,'depth_bundle':depth_bundle,

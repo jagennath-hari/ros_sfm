@@ -262,15 +262,20 @@ Its nested RKO-LIO and NDT dependencies are initialized recursively by `run.sh`.
 For a fresh checkout, `git clone --recurse-submodules` also initializes them.
 No upstream files are modified.
 
-The live semantic map uses `/rko_lio/odometry` in `odom`. Graph SLAM can correct
-the LiDAR map and publish `map -> odom`, but semantic points already fused are
-not rebuilt after loop closures. A final corrected semantic map will require
-trajectory replay or reintegration; that comparison is not implemented here.
+The mapper anchors observations in `/rko_lio/odometry` and consumes the SLAM
+backend's `/modified_path`. Optimized poses trigger background replay of cached
+RGB-D and semantic observations, rebuilding geometry and region associations in
+`map`. Neural inference is reused. Revisions preserve region identity where
+observation evidence supports it, including region merges and splits. See
+[loop-closure reconstruction](sfm/RECONSTRUCTION.md).
 
 The demo exports under `output/run-*/`:
 
 - `semantic_map/`: `map.pcd`, camera `trajectory.tum`, and `run.json` counts.
 - `semantic_map/view.rviz`: profile-specific view configuration when RViz2 is used.
+- `semantic_map/observations/`: compressed replay history and timestamp index.
+- `semantic_map/current`: atomic pointer to a complete map/scene revision;
+  the usual artifact filenames link through it.
 - `lidar_slam/`: upstream map bundle, optimized submap trajectory and pose graph.
 - `profile.yaml`: calibrated component configuration used for this run.
 - `pipeline.json`: upstream revision, playback rate, model presence and completion status.

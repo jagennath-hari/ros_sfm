@@ -168,3 +168,36 @@ name discovery or guaranteed detections.
 Keep the feature table and PCD together. Feature ID 1 addresses table row 0. These
 files contain fused feature groups; they replace the previous per-frame feature
 archive and voxel-index sidecar.
+
+## CUDA geometry and buffer lifetime
+
+With GPU depth or semantics enabled, the mapper defaults to
+`use_cuda_geometry: true`. The same CUDA processor runs during pose-graph
+reconstruction, and its temporal history moves with the corrected map.
+
+- `src/cuda/geometry.cuh` holds shared kernel parameters and device helpers.
+- `geometry_filter.cu` uses 32x32 anchor tiles with CUB cooperative median sorting,
+  32x8 depth blocks with shared-memory halos, surface normals, mask erosion and
+  temporal reprojection against three device-resident keyframes.
+- `geometry_project.cu` projects accepted pixels into world coordinates and uses
+  CUB stable selection to retain point/region/normal order. It also generates
+  the optional frame-region overlay on the GPU.
+- `src/geometry.cpp` owns reusable device buffers, stream/event dependencies and
+  two bounded pinned host outputs. Live depth and mask buffers are consumed
+  directly. Cached replay uploads its stored raw observations.
+
+Filtered geometry and the raw observations needed for correction/export cross
+into CPU memory together using asynchronous pinned transfers. CPU voxel/object
+fusion, lossless journal compression and ROS export run after the adapted model
+frames have been released. Only one prepared host observation may wait for
+fusion; save and pose-correction requests drain it before proceeding.
+
+The global voxel map, feature/object graph and PCL serialization still run on
+the CPU. This is not an entirely zero-copy system: camera input and final
+CPU map/archive/export boundaries still require transfers. Releasing model
+buffers earlier reduces pool pressure; it does not guarantee every frame can
+be processed when playback exceeds inference or map-fusion throughput.
+
+For comparisons, set the mapper parameter `use_cuda_geometry: false` at launch
+while retaining the TensorRT models. `run.json` records
+`cuda_geometry_enabled`, and `fusion.yaml` records the selected parameter.

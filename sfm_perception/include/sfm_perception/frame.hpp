@@ -34,7 +34,7 @@ struct HostFrame {
   cv::Mat regions;
   std::vector<float> embeddings, confidence;
 };
-HostFrame download(const Frame &frame);
+HostFrame download(const Frame &frame,bool include_regions=true);
 class Pipeline {
 public:
   explicit Pipeline(const std::string &bundle);

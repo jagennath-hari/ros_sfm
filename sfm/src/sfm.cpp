@@ -89,8 +89,9 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
     if(feature_capacity<1 || !std::isfinite(cloud_rate) || cloud_rate<=0 || cloud_rate>30)
       throw std::invalid_argument("Invalid feature capacity or cloud rate");
     map_ = std::make_unique<sfm::VoxelMap>(leaf, capacity,feature_capacity,cosine,overlap,fusion_config_,embedding_dimension_);
-    depth_consistency_=std::make_unique<sfm::DepthConsistency>(fusion_config_);
-    reconstruction_config_={leaf,min_depth_,max_depth_,size_t(capacity),size_t(feature_capacity),embedding_dimension_,stride_,float(cosine),float(overlap),fusion_config_};
+    cuda_geometry_=declare_parameter<bool>("use_cuda_geometry",gpu_depth_ || gpu_semantics_,encoder_descriptor);
+    depth_consistency_=std::make_unique<sfm::ObservationGeometry>(fusion_config_,cuda_geometry_);
+    reconstruction_config_={leaf,min_depth_,max_depth_,size_t(capacity),size_t(feature_capacity),embedding_dimension_,stride_,float(cosine),float(overlap),fusion_config_,cuda_geometry_};
     correction_enabled_=declare_parameter<bool>("enable_pose_correction",false);
     optimized_frame_=declare_parameter<std::string>("optimized_frame","map");
     const int history=declare_parameter<int>("pose_history_samples",200000);
@@ -114,6 +115,8 @@ SemanticSfm::SemanticSfm(const rclcpp::NodeOptions &options)
       }catch(const std::exception&e){result.successful=false;result.reason=e.what();}
       return result;
     });
+    fusion_timer_=create_wall_timer(std::chrono::milliseconds(1),[this]{finishObservation();});
+    fusion_timer_->cancel();
     cloud_timer_=create_wall_timer(std::chrono::duration<double>(1.0/cloud_rate),[this]{pollReconstruction();publishCloud();});
     if (gpu_semantics_ && (!model.empty() || device != "cuda" || bundle.empty()))
       throw std::invalid_argument("GPU semantics needs device=cuda and semantic_bundle, without model_path");
@@ -227,6 +230,7 @@ SemanticSfm::~SemanticSfm() { save(); }
 
 bool SemanticSfm::applyPoses(const nav_msgs::msg::Path&path,std::string&message) {
   try {
+    finishObservation();
     if(!correction_enabled_)throw std::runtime_error("Pose correction is disabled");
     if(path.header.frame_id!=optimized_frame_)throw std::invalid_argument("Optimized path frame differs from optimized_frame");
     std::vector<sfm::TimedPose> poses;poses.reserve(path.poses.size());
@@ -256,6 +260,7 @@ void SemanticSfm::launchReconstruction() {
 }
 
 void SemanticSfm::pollReconstruction(bool finish) {
+  finishObservation();
   if(!correction_enabled_)return;
   if(pending_poses_) {
     std::string error;if(applyPoses(*pending_poses_,error))pending_poses_.reset();else {
@@ -337,8 +342,9 @@ void SemanticSfm::publishRevision() {
 }
 
 bool SemanticSfm::save() {
-    if (output_dir_.empty())return true;
     try {
+      finishObservation();
+      if (output_dir_.empty())return true;
       if(!cache_error_.empty())throw std::runtime_error(cache_error_);
       pollReconstruction(true);
       if(last_saved_frames_==processed_ && last_saved_revision_==map_revision_)return true;
@@ -397,6 +403,7 @@ bool SemanticSfm::save() {
         << ",\n  \"segmentation_enabled\": " << ((segmenter_ || gpu_semantics_) ? "true" : "false")
         << ",\n  \"gpu_semantics_enabled\": " << (gpu_semantics_ ? "true" : "false")
         << ",\n  \"gpu_depth_enabled\": " << (gpu_depth_?"true":"false")
+        << ",\n  \"cuda_geometry_enabled\": " << (cuda_geometry_?"true":"false")
         << ",\n  \"feature_rows\": " << feature_rows_
         << ",\n  \"scene_regions\": " << scene.regions.size()
         << ",\n  \"scene_relations\": " << scene.relations.size()
@@ -527,7 +534,7 @@ void SemanticSfm::saveScene(const sfm::Scene &scene,const std::string&destinatio
   for(const auto&name:{"prediction_confirmation_views","semantic_confirmation_views","max_candidate_voxels","candidate_ttl_frames","fusion_maintenance_interval","max_scene_edges",
       "object_confirmation_views","object_association_cosine","object_max_extent","confirmation_baseline","depth_consistency_absolute","depth_consistency_relative","surface_normal_cosine","surface_contradiction_limit",
       "association_cosine","association_overlap","minimum_semantic_agreement","leaf_size","max_voxels","max_feature_regions",
-      "enable_pose_correction","optimized_frame","pose_history_samples","pose_history_max_gap","observation_cache_gib"})
+      "use_cuda_geometry","enable_pose_correction","optimized_frame","pose_history_samples","pose_history_max_gap","observation_cache_gib"})
     config<<name<<": "<<get_parameter(name).value_to_string()<<'\n';
   config<<"depth_weight_is_calibrated_uncertainty: false\nrelations: [near]\n";config.close();if(!config)throw std::runtime_error("Fusion configuration export failed");
   std::ofstream revision(destination+"/revision.json");revision<<std::setprecision(17);
@@ -603,13 +610,23 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       cv_bridge::CvImageConstPtr depth_cv;
       cv::Mat depth_weight,depth_source,prediction;
 #ifdef SFM_WITH_TENSORRT
+      std::shared_ptr<const sfm_perception::DepthFrame> device_depth;
+      std::shared_ptr<const sfm_perception::Frame> device_semantic;
+      sfm_perception::DeviceGeometryInput geometry_input;
       if(gpu_depth_) {
         auto stamp=rclcpp::Time(rgb->header.stamp).nanoseconds();auto found=depth_frames_.find(stamp);
         if(found==depth_frames_.end())throw std::runtime_error("GPU depth frame expired before pose synchronization");
-        auto dense=sfm_perception::downloadDepth(*found->second);depth_frames_.erase(found);
-        depth_cv=std::make_shared<cv_bridge::CvImage>(rgb->header,"32FC1",dense.depth);
-        depth_weight=std::move(dense.weight);depth_source=std::move(dense.source);
-        prediction=std::move(dense.prediction);
+        device_depth=found->second;
+        const auto&storage=*device_depth->gpu;
+        geometry_input.depth=storage.depth;geometry_input.weight=storage.weight;geometry_input.source=storage.source;
+        geometry_input.prediction=storage.prediction;geometry_input.bgr=storage.bgr;geometry_input.depth_ready=storage.ready;
+        depth_frames_.erase(found);
+        depth_cv=std::make_shared<cv_bridge::CvImage>(rgb->header,"32FC1",cv::Mat{});
+        if(!cuda_geometry_) {
+          auto dense=sfm_perception::downloadDepth(*device_depth);
+          depth_cv=std::make_shared<cv_bridge::CvImage>(rgb->header,"32FC1",dense.depth);
+          depth_weight=std::move(dense.weight);depth_source=std::move(dense.source);prediction=std::move(dense.prediction);
+        }
       }else
 #endif
       depth_cv=cv_bridge::toCvShare(depth);
@@ -622,7 +639,9 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
         const auto stamp = rclcpp::Time(rgb->header.stamp).nanoseconds();
         auto found = semantic_frames_.find(stamp);
         if (found == semantic_frames_.end()) throw std::runtime_error("Semantic frame expired before depth/pose synchronization");
-        auto semantic = sfm_perception::download(*found->second);
+        device_semantic=found->second;
+        geometry_input.regions=device_semantic->gpu->regions;geometry_input.regions_ready=device_semantic->gpu->ready;
+        auto semantic = sfm_perception::download(*device_semantic,!cuda_geometry_);
         semantic_frames_.erase(found);
         regions = std::move(semantic.regions);
         embeddings = std::move(semantic.embeddings); confidence = std::move(semantic.confidence);
@@ -633,15 +652,44 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       cv::Mat metric_depth;
       if(depth_cv->image.type()==CV_16UC1)depth_cv->image.convertTo(metric_depth,CV_32FC1,.001);
       else metric_depth=depth_cv->image;
-      if(depth_weight.empty())depth_weight=cv::Mat(metric_depth.size(),CV_32FC1,cv::Scalar(1));
-      if(depth_source.empty())depth_source=cv::Mat(metric_depth.size(),CV_8UC1,cv::Scalar(1));
+      if(!metric_depth.empty() && depth_weight.empty())depth_weight=cv::Mat(metric_depth.size(),CV_32FC1,cv::Scalar(1));
+      if(!metric_depth.empty() && depth_source.empty())depth_source=cv::Mat(metric_depth.size(),CV_8UC1,cv::Scalar(1));
       sfm::ObservationRecord observation;
       observation.embedding_dimension=embedding_dimension_;
       observation.stamp=stamp;observation.original_pose=original_pose;observation.camera_frame=rgb->header.frame_id;
       observation.fx=p[0];observation.fy=p[5];observation.cx=p[2];observation.cy=p[6];
       observation.bgr=color->image;observation.depth=metric_depth;observation.weight=depth_weight;observation.source=depth_source;
       observation.prediction=prediction;observation.regions=regions;observation.labels=labels;observation.embeddings=embeddings;observation.confidence=confidence;
-      sfm::fuseObservation(*map_,*depth_consistency_,observation,pose,reconstruction_config_);
+      auto geometry=depth_consistency_->prepare(observation,pose,stride_,min_depth_,max_depth_,overlay_pub_->get_subscription_count()>0
+#ifdef SFM_WITH_TENSORRT
+        ,geometry_input
+#endif
+      );
+      if(cuda_geometry_) {
+        observation.depth=geometry.view.depth;observation.weight=geometry.raw_weight;observation.source=geometry.view.source;
+        observation.prediction=geometry.raw_prediction;observation.regions=geometry.raw_regions;
+      }
+      pending_observation_=PendingObservation{rgb,depth,odom->header.frame_id,std::move(observation),std::move(geometry)};
+      fusion_timer_->reset();
+      // Return to release the adapted inference frames before CPU voxel/object
+      // fusion, journal compression and publishing. The pending job owns only
+      // host data and a pinned geometry output, never a model-pool slot.
+    } catch (const std::exception &e) {
+      ++rejected_;
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Frame rejected: %s", e.what());
+    }
+}
+
+void SemanticSfm::finishObservation() {
+  if(fusion_timer_)fusion_timer_->cancel();
+  if(!pending_observation_)return;
+  auto pending=std::move(*pending_observation_);pending_observation_.reset();
+  try {
+      const auto&rgb=pending.rgb;
+      auto&observation=pending.record;
+      const auto&regions=observation.regions;const auto&labels=observation.labels;
+      const auto&pose=pending.geometry.view.pose;const auto stamp=observation.stamp;
+      sfm::integrateObservation(*map_,observation,pending.geometry);
       sfm::collectAliases(*map_,region_aliases_);
       if(journal_) {
         observation.prior_regions=map_->lastAssociations();for(auto&id:observation.prior_regions)if(id)id=sfm::canonicalRegion(id,region_aliases_);
@@ -655,8 +703,8 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
       if (labels_pub_->get_subscription_count())
         labels_pub_->publish(*cv_bridge::CvImage(rgb->header, gpu_semantics_?"16UC1":"mono8", gpu_semantics_?regions:labels).toImageMsg());
       if (overlay_pub_->get_subscription_count()) {
-        cv::Mat overlay = color->image.clone();
-        for (int v=0;v<labels.rows;++v) for (int u=0;u<labels.cols;++u) {
+        cv::Mat overlay = pending.geometry.overlay.empty()?observation.bgr.clone():pending.geometry.overlay;
+        if(pending.geometry.overlay.empty())for (int v=0;v<labels.rows;++v) for (int u=0;u<labels.cols;++u) {
           const auto label=regions.empty()?uint16_t(labels.at<uint8_t>(v,u)):regions.at<uint16_t>(v,u);
           if (label) overlay.at<cv::Vec3b>(v,u) = .5*overlay.at<cv::Vec3b>(v,u) +
             .5*cv::Vec3b((label*67)%192+63,(label*131)%192+63,(label*43)%192+63);
@@ -665,7 +713,7 @@ void SemanticSfm::process(const Image::ConstSharedPtr &rgb, const Image::ConstSh
           cv::FONT_HERSHEY_SIMPLEX,.5,cv::Scalar(255,255,255),1,cv::LINE_AA);
         overlay_pub_->publish(*cv_bridge::CvImage(rgb->header, "bgr8", overlay).toImageMsg());
       }
-      advanceRevision(&rgb->header);if(!correction_enabled_)cloud_header_.frame_id=odom->header.frame_id;
+      advanceRevision(&rgb->header);if(!correction_enabled_)cloud_header_.frame_id=pending.world_frame;
       geometry_msgs::msg::PoseStamped camera_pose;
       camera_pose.header = rgb->header;camera_pose.header.frame_id=cloud_header_.frame_id;
       camera_pose.pose.position.x = pose.translation().x();

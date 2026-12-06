@@ -1,6 +1,6 @@
 #pragma once
 #include "sfm/mapping.hpp"
-#include "sfm/depth_consistency.hpp"
+#include "sfm/observation_geometry.hpp"
 #include "sfm/observation_journal.hpp"
 #include <memory>
 
@@ -16,22 +16,16 @@ inline void collectAliases(VoxelMap&map,RegionAliases&aliases) {
 struct ReconstructionConfig {
   double leaf{.1},minimum{.1},maximum{30.};size_t capacity{1000000},feature_capacity{100000};
   size_t dimension{512};
-  int stride{4};float cosine{.8},overlap{.25};FusionConfig fusion;
+  int stride{4};float cosine{.8},overlap{.25};FusionConfig fusion;bool cuda_geometry{false};
 };
-inline void fuseObservation(VoxelMap&map,DepthConsistency&gate,const ObservationRecord&record,
+inline void fuseObservation(VoxelMap&map,ObservationGeometry&gate,const ObservationRecord&record,
                             const Eigen::Isometry3d&pose,const ReconstructionConfig&config) {
   if(record.embedding_dimension!=config.dimension)throw std::invalid_argument("Cached encoder dimension differs from reconstruction");
-  FusionView view{pose,record.depth,record.weight,record.source,record.regions,record.fx,record.fy,record.cx,record.cy,config.maximum};
-  view.stamp=record.stamp*1e-9;auto filtered=gate.filter(view,record.prediction);
-  view.weight=filtered.weight;view.regions=filtered.regions;view.independent=filtered.independent;
-  std::vector<uint16_t> observed;std::vector<Eigen::Vector3f> normals;
-  auto local=project(record.bgr,record.depth,record.labels,record.fx,record.fy,record.cx,record.cy,
-    config.stride,config.minimum,config.maximum,pose,filtered.regions,record.regions.empty()?nullptr:&observed,
-    filtered.weight,record.source,filtered.normals,&normals);
-  std::vector<uint64_t> regions(observed.begin(),observed.end());map.integrate(local,regions,record.embeddings,record.confidence,&view,normals);
+  auto prepared=gate.prepare(record,pose,config.stride,config.minimum,config.maximum);
+  integrateObservation(map,record,prepared);
 }
 struct ReplayProduct {
-  std::unique_ptr<VoxelMap> map;std::unique_ptr<DepthConsistency> gate;PoseField field;
+  std::unique_ptr<VoxelMap> map;std::unique_ptr<ObservationGeometry> gate;PoseField field;
   std::vector<TimedPose> trajectory;RegionAliases aliases;
   std::vector<std::vector<uint32_t>> assignments;
   std::map<std::pair<uint32_t,uint32_t>,uint64_t> provenance;
@@ -50,7 +44,7 @@ inline ReplayProduct rebuildObservations(const std::vector<ObservationJournal::E
                                         const std::vector<std::vector<uint32_t>>&lineage={}) {
   ReplayProduct out;out.field=std::move(field);
   out.map=std::make_unique<VoxelMap>(config.leaf,config.capacity,config.feature_capacity,config.cosine,config.overlap,config.fusion,config.dimension);
-  out.gate=std::make_unique<DepthConsistency>(config.fusion);
+  out.gate=std::make_unique<ObservationGeometry>(config.fusion,config.cuda_geometry);
   if(!lineage.empty() && lineage.size()!=entries.size())throw std::invalid_argument("Observation lineage and journal lengths differ");
   for(size_t i=0;i<entries.size();++i)replayObservation(out,ObservationJournal::read(entries[i]),config,lineage.empty()?nullptr:&lineage[i]);
   out.map->maintain();collectAliases(*out.map,out.aliases);return out;

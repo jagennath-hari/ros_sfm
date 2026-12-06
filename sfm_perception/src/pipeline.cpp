@@ -32,12 +32,12 @@ Storage::~Storage() {
   if(ready) { cudaEventSynchronize(ready); cudaEventDestroy(ready); }
   cudaFree(regions); cudaFree(embeddings); cudaFree(confidence);
 }
-HostFrame download(const Frame &frame) {
+HostFrame download(const Frame &frame,bool include_regions) {
   const auto &s=*frame.gpu;
   check(cudaEventSynchronize(s.ready),"wait for feature frame");
-  HostFrame result{cv::Mat(s.height,s.width,CV_16UC1),
+  HostFrame result{include_regions?cv::Mat(s.height,s.width,CV_16UC1):cv::Mat{},
                    std::vector<float>(size_t(s.count)*s.dimension),std::vector<float>(s.count)};
-  check(cudaMemcpy(result.regions.data,s.regions,size_t(s.width)*s.height*sizeof(uint16_t),cudaMemcpyDeviceToHost),"download final region indices for CPU mapper");
+  if(include_regions)check(cudaMemcpy(result.regions.data,s.regions,size_t(s.width)*s.height*sizeof(uint16_t),cudaMemcpyDeviceToHost),"download final region indices for CPU mapper");
   if(s.count) {
     check(cudaMemcpy(result.embeddings.data(),s.embeddings,result.embeddings.size()*sizeof(float),cudaMemcpyDeviceToHost),"download final region features");
     check(cudaMemcpy(result.confidence.data(),s.confidence,s.count*sizeof(float),cudaMemcpyDeviceToHost),"download final region confidence");

@@ -54,3 +54,6 @@ external/depth_pro_2/assets/*
 !external/depth_pro_2/assets/example.jpg
 external/depth_pro_2/demo/apple/
 external/depth_pro_2/**/__pycache__
+
+!cmake/
+!cmake/**

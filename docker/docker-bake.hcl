@@ -1,3 +1,6 @@
+variable "SFM_NATIVE_ARCH" { default = "OFF" }
+variable "SFM_ENABLE_IPO" { default = "ON" }
+variable "SFM_CUDA_FAST_MATH" { default = "OFF" }
 variable "SFM_IMAGE" { default = "ros-sfm:jazzy-cuda" }
 variable "TORCH_FLAVOR" { default = "cu134" }
 variable "TORCH_VERSION" { default = "2.15.0" }
@@ -70,6 +73,6 @@ target "runtime" {
     sfm_models_runtime = "target:models-runtime"
     sfm_slam_devel = "target:slam-devel"
   }
-  args = { SFM_BUILD_TESTING = SFM_BUILD_TESTING, BUILD_JOBS = BUILD_JOBS, SFM_WITH_TENSORRT = SFM_WITH_TENSORRT }
+  args = { SFM_NATIVE_ARCH = SFM_NATIVE_ARCH, SFM_ENABLE_IPO = SFM_ENABLE_IPO, SFM_CUDA_FAST_MATH = SFM_CUDA_FAST_MATH, SFM_BUILD_TESTING = SFM_BUILD_TESTING, BUILD_JOBS = BUILD_JOBS, SFM_WITH_TENSORRT = SFM_WITH_TENSORRT }
   tags = [SFM_IMAGE]
 }

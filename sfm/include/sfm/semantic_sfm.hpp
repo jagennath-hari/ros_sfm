@@ -41,6 +41,16 @@ public:
 private:
   void process(const Image::ConstSharedPtr &rgb, const Image::ConstSharedPtr &depth,
                const Odom::ConstSharedPtr &odom);
+  struct PendingObservation {
+    Image::ConstSharedPtr rgb,depth; // Own CPU images backing cv_bridge views.
+    std::string world_frame;
+    sfm::ObservationRecord record;
+    sfm::PreparedGeometry geometry;
+  };
+  std::optional<PendingObservation> pending_observation_;
+  void finishObservation();
+  rclcpp::TimerBase::SharedPtr fusion_timer_;
+  bool cuda_geometry_{false};
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
   message_filters::Subscriber<Image> rgb_sub_, depth_sub_;
@@ -68,7 +78,7 @@ private:
   sfm::msg::MapGraph graph_;
   std::unique_ptr<sfm::VoxelMap> map_;
   sfm::FusionConfig fusion_config_;
-  std::unique_ptr<sfm::DepthConsistency> depth_consistency_;
+  std::unique_ptr<sfm::ObservationGeometry> depth_consistency_;
   sfm::ReconstructionConfig reconstruction_config_;
   bool correction_enabled_{false},corrections_frozen_{false};std::string optimized_frame_,input_frame_,input_body_,correction_body_,correction_source_;
   std::unique_ptr<sfm::PoseCorrectionTracker> pose_tracker_;

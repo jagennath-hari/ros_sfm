@@ -150,6 +150,14 @@ in dependency order, each using that compiler budget. SLAM package selection
 includes all local dependencies of RKO-LIO and graph SLAM, including the upstream
 plugin helper required by colcon. Normal builds do not run tests.
 
+Application targets use Release `-O3`, supported C++ link-time optimization and
+CUDA device vectorization / ptxas optimization. Portable CPU code is the default.
+For an image used only on the build machine, enable CPU instruction tuning with
+`SFM_NATIVE_ARCH=ON ./run.sh build`. `SFM_ENABLE_IPO=OFF` disables link-time
+optimization. `SFM_CUDA_FAST_MATH=ON` enables approximate math only in the
+image/region preprocessing kernels; geometry and depth validity checks retain
+IEEE NaN/Inf handling. The defaults do not use `-Ofast`.
+
 Useful commands:
 
 ```bash

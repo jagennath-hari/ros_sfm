@@ -10,3 +10,6 @@
 [submodule "external/depth_pro_2"]
 	path = external/depth_pro_2
 	url = https://github.com/apple-aiml-research/ml-depth-pro-2.git
+[submodule "external/rtk_slam_eval"]
+	path = external/rtk_slam_eval
+	url = https://github.com/Willyzw/rtk-slam-eval.git

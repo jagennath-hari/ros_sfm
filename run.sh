@@ -232,10 +232,10 @@ if [[ -n "$dataset" ]]; then
 fi
 if [[ "$build" == true ]]; then
   if [[ "$dry_run" == true ]]; then
-    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2
+    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2 external/rtk_slam_eval
   else
     command -v git >/dev/null || fail 'git is required to initialize the LiDAR SLAM submodule'
-    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2
+    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2 external/rtk_slam_eval
     export LIDARSLAM_REVISION="$(git -C "$repo_dir/external/lidar_slam" rev-parse HEAD)"
   fi
   build_command=(docker buildx bake -f docker/docker-bake.hcl --load runtime)

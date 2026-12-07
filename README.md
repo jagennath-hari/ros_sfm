@@ -299,6 +299,12 @@ RGB-D and semantic observations, rebuilding geometry and region associations in
 observation evidence supports it, including region merges and splits. See
 [loop-closure reconstruction](sfm/RECONSTRUCTION.md).
 
+On exit, including Ctrl-C, the launcher generates Matplotlib PNG/PDF figures in
+`plots/`. For the RTK-SLAM trials it compares platform positions against the
+publisher's independent surveyed checkpoints, using explicitly reported SE(3)
+alignment. Error statistics and matched checkpoint rows are saved as JSON/CSV.
+See [plots, ground truth and evaluation conventions](docs/evaluation.md).
+
 The demo exports under `output/run-*/`:
 
 - `semantic_map/`: `map.pcd`, camera `trajectory.tum`, and `run.json` counts.

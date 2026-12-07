@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Load profile components in one process, replay inputs, and export before shutdown."""
 import argparse
+import csv
 import math
 import os
 from pathlib import Path
@@ -142,6 +143,9 @@ def main():
     last_pose_activity = [time.monotonic()]
     components_loaded = False
     playback_completed = False
+    exported = False
+    performance = None
+    mapping_events = [0]
 
     def interrupt(_signum, _frame):
         nonlocal interrupted
@@ -202,6 +206,28 @@ def main():
     def check_rviz():
         if rviz is not None and rviz.poll() is not None and rviz.returncode != 0:
             raise RuntimeError(f'RViz2 exited ({rviz.returncode}); check display/OpenGL access or use --headless')
+
+    def write_pipeline():
+        if not live_dataset:
+            return
+        root = Path(args.output)
+        revision = Path('/opt/lidar_slam/share/integration/revision').read_text().strip()
+        semantic_report=json.loads((root/'semantic_map'/'run.json').read_text())
+        (root/'pipeline.json').write_text(json.dumps({
+            'dataset': args.dataset, 'lidar_slam_revision': revision, 'playback_rate': args.rate,
+            'trial': rtk_dataset(args.dataset)['trial'], 'sequence': rtk_dataset(args.dataset)['sequence'],
+            'rmw_implementation': rmw_implementation,
+            'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
+            'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',
+            'optimized_pose_source': resolve_name(profile,profile['topics']['optimized_path']),
+            'semantic_history_rebuilt_after_loop_closure': semantic_report.get('reconstruction_rebuilds',0)>0,
+            'map_revision': semantic_report.get('map_revision'), 'pose_revision': semantic_report.get('pose_revision'),
+            'segmentation_model_supplied': bool(args.model or bundle),
+            'semantics': args.semantics, 'semantic_bundle': bundle,
+            'depth_source': args.depth_source,'depth_bundle':depth_bundle,
+            'visualization_requested': args.viz,
+            'interrupted': interrupted and not playback_completed, 'completed': playback_completed,
+        }, indent=2) + '\n')
 
     def verify_dataset_exports():
         root = Path(args.output)
@@ -295,12 +321,20 @@ def main():
             if component['plugin'] == 'sfm::SemanticSfm':
                 mapper_loaded = True
         components_loaded = True
+        from std_msgs.msg import Header
+        performance = (Path(args.output)/'performance.csv').open('w', newline='')
+        progress_writer = csv.writer(performance)
+        progress_writer.writerow(['wall_seconds', 'sensor_timestamp', 'event_count'])
+        progress_start = time.monotonic()
+        def mapping_progress(message):
+            last_pose_activity[0] = time.monotonic()
+            if performance is not None and not performance.closed:
+                mapping_events[0] += 1
+                stamp=message.stamp.sec+message.stamp.nanosec*1e-9
+                progress_writer.writerow([f'{time.monotonic()-progress_start:.9f}', f'{stamp:.9f}', mapping_events[0]])
+        semantic_progress = observer.create_subscription(
+            Header, resolve_name(profile, profile['outputs']['progress']), mapping_progress, 10)
         if bundle:
-            from std_msgs.msg import Header
-            def mapping_progress(_message):
-                last_pose_activity[0] = time.monotonic()
-            semantic_progress = observer.create_subscription(
-                Header, resolve_name(profile, profile['outputs']['progress']), mapping_progress, 10)
             semantic_stop_client = observer.create_client(Trigger, resolve_name(profile, 'semantics/stop'))
         if depth_bundle:
             depth_stop_client=observer.create_client(Trigger,resolve_name(profile,'depth/stop'))
@@ -407,6 +441,7 @@ def main():
                                          allow_interrupted=True)
                 if not response.success:
                     raise RuntimeError('Map export failed; inspect rejected input frames')
+                exported = True
             except Exception as error:
                 if failure is None:
                     failure = error
@@ -415,11 +450,14 @@ def main():
                 verify_dataset_exports()
             except Exception as error:
                 failure = error
+        if performance is not None:
+            performance.flush()
+            performance.close()
         if failure is None and not interrupted and playback_completed:
             try:
                 open_rviz()
                 if rviz is not None and rviz.poll() is None:
-                    print('Playback finished; maps exported. Close RViz2 or press Ctrl-C to exit.', flush=True)
+                    print('Playback finished; maps exported. Close RViz2 or press Ctrl-C to generate plots and exit.', flush=True)
                     while not interrupted and rviz.poll() is None:
                         if container.poll() is not None:
                             raise RuntimeError(f'component container stopped ({container.returncode})')
@@ -429,6 +467,16 @@ def main():
                 failure = error
         stop(rviz)
         stop(container)
+        if exported:
+            try:
+                write_pipeline()
+                print('Generating Matplotlib plots and checkpoint metrics from saved exports...', flush=True)
+                subprocess.run(['sfm-plot-results', '--run', args.output], check=True,
+                               timeout=180, start_new_session=True)
+            except Exception as error:
+                print(f'Plot/report generation failed; saved map files are preserved: {error}', file=sys.stderr, flush=True)
+                if failure is None:
+                    failure = error
         if playback is not None:
             playback.cleanup()
         if observer is not None:
@@ -438,25 +486,6 @@ def main():
         raise failure
     if container.returncode != 0:
         raise RuntimeError(f'component container failed ({container.returncode})')
-    if live_dataset:
-        root = Path(args.output)
-        revision = Path('/opt/lidar_slam/share/integration/revision').read_text().strip()
-        semantic_report=json.loads((root/'semantic_map'/'run.json').read_text())
-        (root/'pipeline.json').write_text(json.dumps({
-            'dataset': args.dataset, 'lidar_slam_revision': revision, 'playback_rate': args.rate,
-            'trial': rtk_dataset(args.dataset)['trial'], 'sequence': rtk_dataset(args.dataset)['sequence'],
-            'rmw_implementation': rmw_implementation,
-            'dataset_revision': DATASET_REVISION, 'calibration_revision': CALIBRATION_REVISION,
-            'mode': 'concurrent_live', 'semantic_pose_source': '/rko_lio/odometry',
-            'optimized_pose_source': resolve_name(profile,profile['topics']['optimized_path']),
-            'semantic_history_rebuilt_after_loop_closure': semantic_report.get('reconstruction_rebuilds',0)>0,
-            'map_revision': semantic_report.get('map_revision'), 'pose_revision': semantic_report.get('pose_revision'),
-            'segmentation_model_supplied': bool(args.model or bundle),
-            'semantics': args.semantics, 'semantic_bundle': bundle,
-            'depth_source': args.depth_source,'depth_bundle':depth_bundle,
-            'visualization_requested': args.viz,
-            'interrupted': interrupted and not playback_completed, 'completed': playback_completed,
-        }, indent=2) + '\n')
     print(f'Run saved to {args.output}', flush=True)
     return 0
 

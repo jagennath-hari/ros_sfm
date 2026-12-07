@@ -100,6 +100,15 @@ class SystemChecks(unittest.TestCase):
         self.assertGreater((output / 'map.pcd').stat().st_size, 100)
         self.assertEqual((output / 'map.pcd').stat().st_uid, os.getuid())
         self.assertTrue((output / 'trajectory.tum').read_text().strip())
+        plots = output / 'plots'
+        metrics = json.loads((plots / 'metrics.json').read_text())
+        self.assertFalse(metrics['accuracy']['available'])
+        self.assertFalse(metrics['accuracy']['dense_map_accuracy_available'])
+        self.assertGreater(metrics['progress_events_received'], 0)
+        self.assertEqual(metrics['run']['map_points'], report['map_points'])
+        for name in ('trajectory', 'checkpoint_errors', 'run_summary', 'processing_progress'):
+            self.assertTrue((plots / (name + '.png')).read_bytes().startswith(b'\x89PNG'))
+            self.assertTrue((plots / (name + '.pdf')).read_bytes().startswith(b'%PDF'))
 
     def test_bag_finishes_and_exports(self):
         result = subprocess.run(self.command('completed'), text=True, capture_output=True, timeout=45)
@@ -118,7 +127,7 @@ class SystemChecks(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline, log.read_text())
                     time.sleep(0.1)
                 time.sleep(2)
-                process.send_signal(signal.SIGTERM)
+                process.send_signal(signal.SIGINT)
                 self.assertEqual(process.wait(timeout=30), 0, log.read_text())
             finally:
                 if process.poll() is None:

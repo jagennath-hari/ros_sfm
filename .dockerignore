@@ -34,13 +34,9 @@ sfm_perception/**/__pycache__
 !scripts/prepare_models.py
 !scripts/litetext_export.py
 !scripts/siglip2_export.py
-!external/open_clip/
-!external/open_clip/**
 !external/efficientsam3/
 !external/efficientsam3/**
-external/open_clip/.git
 external/efficientsam3/.git
-external/open_clip/**/__pycache__
 external/efficientsam3/**/__pycache__
 
 !scripts/query_map.py

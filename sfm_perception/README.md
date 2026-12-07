@@ -28,6 +28,11 @@ The first SigLIP 2 run prepares the official Google
 require a Hugging Face token or approval. The Transformers implementation is used
 for export; both image and text inference use TensorRT. We do not run JAX or
 `big_vision` in ROS. Compatible cached SAM exports/engines are reused independently.
+No SigLIP source submodule is required: the implementation comes from the pinned
+Transformers package, and the public checkpoint is downloaded and checksum-verified
+by `scripts/siglip2_export.py`. The source submodules provide EfficientSAM3 and
+Depth Pro 2. OpenCLIP is not installed; SAM's tokenizer dependencies (`ftfy` and
+`regex`) are explicitly declared in `docker/model-requirements.txt`.
 Old CLIP engine bundles remain on disk but are excluded from the new cache identity.
 Their saved features belong to a different embedding space and cannot be mixed
 with SigLIP 2 maps.

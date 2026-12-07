@@ -2,9 +2,10 @@ onnx==1.23.2
 onnxscript==0.7.2
 onnxruntime==1.32.0
 huggingface-hub==2.6.0
-# Jazzy's cv_bridge uses the NumPy 1.x ABI. SciPy 1.18 requires NumPy 2.x.
-numpy==1.26.4
-scipy==1.17.1
+-r runtime-requirements.txt
+# SAM's tokenizer imports these directly; no OpenCLIP installation is needed.
+ftfy==6.3.1
+regex==2026.12.2
 einops==0.8.2
 iopath==0.1.10
 psutil==7.2.2

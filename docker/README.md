@@ -3,6 +3,62 @@
 Use `./run.sh` from the repository root; it also works when invoked by absolute
 path from another directory. See `./run.sh --help` and the root README for inputs.
 
+## First-run prerequisites
+
+The tested GPU host is Linux x86-64 with an NVIDIA RTX A6000. Install the host
+prerequisites once; the launcher does not change drivers, install Docker, or need
+a host ROS/CUDA/Python environment:
+
+- Git, curl and util-linux (`flock`). Ubuntu/Debian desktops can install these
+  and RViz display authentication with `sudo apt-get install git curl util-linux xauth`.
+- [Docker Engine with the Buildx plugin](https://docs.docker.com/engine/install/ubuntu/),
+  running and accessible by your normal user. Check `docker info` and
+  `docker buildx version`; do not launch the demo through `sudo`.
+- For GPU mode, a compatible NVIDIA host driver and the
+  [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  configured for Docker. Check `nvidia-smi`. The launcher also checks an actual
+  CUDA allocation inside the built container before downloading a recording.
+- Internet access for the initial public Git, apt, Python, NVIDIA image, model
+  and dataset downloads. No Hugging Face token is required.
+- Disk space for the selected recording (default 10.7 GB), Docker images/build
+  cache, FP16 model assets and per-run observation journals. The journal's default
+  64 GiB setting is a limit, not a preallocation. Larger sequences need more room.
+
+For RViz, run from your local X11/XWayland desktop with `xauth` available.
+Otherwise use `./run.sh --headless`; a host without a local display selects this
+automatically. `--cpu` skips GPU devices and pretrained model preparation while
+retaining the geometry pipeline. Host prerequisites still apply.
+
+From a fresh checkout of this branch, the only application command is
+`./run.sh`. Recursive cloning is supported, and a non-recursive clone also works:
+the launcher initializes every submodule declared in `.gitmodules`, at its
+recorded commit. It then builds the image, checks GPU access, downloads/verifies
+the selected recording/calibration, prepares missing model assets, and starts
+the composed pipeline. A missing local image with `--no-build`, a missing Buildx
+plugin, or failed CUDA access is reported before a large recording download.
+
+## Source and checkpoint dependencies
+
+| Component | Source/deployment dependency | Weight download |
+| --- | --- | --- |
+| LiDAR odometry/graph SLAM | `external/lidar_slam`, including its nested submodules | None |
+| Automatic masks | `external/efficientsam3` | Pinned public SAM3-LiteText checkpoint from Hugging Face |
+| Region/image/text embeddings | Pinned `transformers` package | Pinned `google/siglip2-base-patch16-256` checkpoint from Hugging Face |
+| Dense depth | `external/depth_pro_2` | Pinned public Apple Depth Pro 2 Small checkpoint |
+| Surveyed checkpoint reference | `external/rtk_slam_eval` | CSV/calibration bundled during Docker build |
+
+There is no OpenCLIP source or package dependency. SAM's own tokenizer still
+needs `ftfy` and `regex`, which are explicitly pinned. The MobileCLIP text
+backbone inside the upstream LiteText implementation is vendored by EfficientSAM3;
+it does not require the OpenCLIP repository. SigLIP 2 exports through Transformers;
+JAX and `big_vision` are not runtime dependencies.
+
+`runtime-requirements.txt` is the shared source of NumPy/SciPy/Matplotlib pins for
+CPU reports and GPU tooling. `model-requirements.txt` includes it and adds the
+export dependencies. Checkpoints are downloaded at startup, not during the
+Docker build. The default persistent host cache is `models/cache/`; change it
+with `--model-cache`. Verified compatible engines are reused on later runs.
+
 ## Build graph
 
 `docker buildx bake -f docker/docker-bake.hcl --load runtime` connects:
@@ -43,6 +99,11 @@ inaccurate TensorRT fusion of the primitive attention graph on the RTX A6000.
 Full ONNX type checking runs before assets are cached. Converter versions and
 exporter code are part of the cache identity, so incompatible older exports are
 refreshed automatically; compatible completed engines are reused.
+
+Shell and custom-command modes mount the repository's `output/` at `/output`,
+just like normal runs, so saved reports can be regenerated from inside the image.
+Use `--cpu` for offline Matplotlib reporting; it requires no GPU. With an explicit
+`--output /path/to/run`, its parent directory supplies that mount instead.
 
 NVIDIA's image also bundles libraries such as HPC-X/UCX outside apt. Our
 `slam_runtime.py` adapter records their resolved paths and SHA-256 checksums
@@ -247,9 +308,9 @@ expected export files exist. Docker's stop signal is SIGINT; the launcher allows
 360 seconds for queued processing and exports. Inputs are read-only mounts;
 outputs use the calling user's UID/GID. Containers are removed after exit.
 
-Default `./run.sh` downloads or verifies the Construction Hall 2 recording and
-calibration, initializes `external/lidar_slam` and its nested submodules at the
-recorded commits, builds the image, then starts concurrent online SLAM and mapping.
+Default `./run.sh` initializes the declared submodules, builds the image, verifies
+CUDA access, downloads or verifies Construction Hall 2 and its calibration,
+prepares missing models, then starts concurrent online SLAM and mapping.
 `--no-build` skips image compilation. `build`, `shell`, `smoke`, explicit prepared
 `--bag` runs and `--external` skip dataset download. See
 `docs/dataset-selection.md` for inputs, cache checksums and calibration direction.
@@ -260,11 +321,13 @@ Unit checks for launcher parsing, mounts, literal argument handling and errors:
 python3 -m unittest discover -s docker/test -p 'test_*.py'
 ```
 
-The earlier mapper baseline was checked using synthetic data. The new live SLAM
-integration has only had source, syntax, launcher dry-run and Bake configuration
-checks; the Docker build and full dataset run remain to be performed by the user.
-Normal runs do not invoke smoke checks or unit tests. RViz2 startup and rendering
-also need to be verified after rebuilding the image on a desktop host.
+Runtime checks cover composition, automatic playback, Ctrl-C export, report
+generation, corrected-pose reference placement and error propagation. Launcher
+checks also verify that missing images, Buildx and CUDA access fail before dataset
+downloads. These checks do not establish reconstruction accuracy or qualify every
+GPU/driver/display combination. Normal runs do not invoke smoke checks or unit
+tests. Dataset evaluation conventions are documented in
+[the evaluation guide](../docs/evaluation.md).
 
 Dataset/topic/TF profiles are passed with `--profile path.yaml`. See
 `docs/components-and-profiles.md` for calibration direction, plugin extensions and

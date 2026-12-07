@@ -20,11 +20,17 @@ import json, os, sys
 with open(os.environ['SFM_TEST_LOG'], 'a') as f:
     f.write(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:]}) + '\\n')
 if sys.argv[1] == 'run':
+    if sys.argv[-3:-1] == ['python', '-c']:
+        sys.exit(int(os.environ.get('SFM_TEST_GPU_STATUS', '0')))
     sys.exit(int(os.environ.get('SFM_TEST_RUN_STATUS', '0')))
+if sys.argv[1:3] == ['image', 'inspect']:
+    sys.exit(int(os.environ.get('SFM_TEST_IMAGE_STATUS', '0')))
+if sys.argv[1:3] == ['buildx', 'version']:
+    sys.exit(int(os.environ.get('SFM_TEST_BUILDX_STATUS', '0')))
 ''')
         binary.chmod(0o755)
         self.env = dict(os.environ, PATH=f'{self.directory}:{os.environ["PATH"]}',
-                        SFM_TEST_LOG=str(self.log), SFM_IMAGE='sfm:test')
+                        SFM_TEST_LOG=str(self.log), SFM_IMAGE='sfm:test', DISPLAY='', XAUTHORITY='')
 
     def tearDown(self):
         self.temp.cleanup()
@@ -78,6 +84,33 @@ if sys.argv[1] == 'run':
         self.assertIn('--with-model', args)
         self.assertEqual(args[-2:], ['--device', 'cuda'])
 
+    def test_missing_image_fails_before_dataset_download(self):
+        self.env['SFM_TEST_IMAGE_STATUS'] = '1'
+        data = self.directory/'dataset'
+        result = self.run_script('--no-build', '--data-dir', str(data))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('omit --no-build', result.stderr)
+        self.assertFalse(data.exists())
+        self.assertFalse(any(call['args'][0] == 'run' for call in self.calls()))
+
+    def test_missing_buildx_fails_before_dataset_download(self):
+        self.env['SFM_TEST_BUILDX_STATUS'] = '1'
+        data = self.directory/'dataset'
+        result = self.run_script('--data-dir', str(data))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('docker-buildx-plugin', result.stderr)
+        self.assertFalse(data.exists())
+        self.assertFalse(any(call['args'][0] == 'run' for call in self.calls()))
+
+    def test_gpu_failure_fails_before_dataset_download(self):
+        self.env['SFM_TEST_GPU_STATUS'] = '1'
+        data = self.directory/'dataset'
+        result = self.run_script('--no-build', '--data-dir', str(data))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('GPU preflight failed', result.stderr)
+        self.assertFalse(data.exists())
+        self.assertEqual(sum(call['args'][0] == 'run' for call in self.calls()), 1)
+
     def test_dry_run_has_no_docker_calls_or_output_directories(self):
         output = self.directory / 'missing parent' / 'run'
         result = self.run_script('--cpu', '--dry-run', '--output', str(output))
@@ -97,9 +130,11 @@ if sys.argv[1] == 'run':
     def test_custom_command_is_literal_and_failure_propagates(self):
         value = 'a; $(touch should-not-exist)'
         self.env['SFM_TEST_RUN_STATUS'] = '23'
-        result = self.run_script('--cpu', '--no-build', '--', 'printf', '%s', value)
+        output = self.directory/'custom output'/'unused'
+        result = self.run_script('--cpu', '--no-build', '--output', str(output), '--', 'printf', '%s', value)
         self.assertEqual(result.returncode, 23)
         self.assertEqual(self.calls()[-1]['args'][-3:], ['printf', '%s', value])
+        self.assertIn(f'type=bind,source={output.parent},target=/output', self.calls()[-1]['args'])
         self.assertFalse((self.directory / 'should-not-exist').exists())
 
 

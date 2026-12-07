@@ -2,21 +2,19 @@
 FROM sfm_slam_runtime AS runtime
 ARG SFM_WITH_TENSORRT=ON
 ARG TORCH_FLAVOR=cu134
-COPY external/open_clip /tmp/model-sources/open_clip
 # Keep the pinned source tree intact: its package metadata omits runtime
 # subpackages/assets, so import from the source tree instead of patching it.
 COPY external/efficientsam3 /opt/efficientsam3
 COPY external/depth_pro_2 /opt/depth-pro-2
 ENV PYTHONPATH=/opt/efficientsam3/sam3:/opt/depth-pro-2/src DEPTH_PRO_2_SOURCE=/opt/depth-pro-2
-COPY docker/model-requirements.txt /tmp/model-requirements.txt
+COPY docker/model-requirements.txt docker/runtime-requirements.txt /tmp/
 RUN if [ "$SFM_WITH_TENSORRT" = ON ]; then \
       python -c 'import tensorrt; assert tensorrt.__version__.split("+")[0] == "11.4.0.106", tensorrt.__version__' && \
       pip install --no-cache-dir --no-deps --index-url https://download.pytorch.org/whl/${TORCH_FLAVOR} "torchvision==0.29.2+${TORCH_FLAVOR}" && \
       printf 'torch==2.15.0\ntorchvision==0.29.2\n' > /tmp/torch-constraints.txt && \
-      pip install --no-cache-dir -c /tmp/torch-constraints.txt -r /tmp/model-requirements.txt \
-        /tmp/model-sources/open_clip && \
-      USE_PERFLIB=0 python -c 'import torch, torchvision, open_clip; from sam3.model_builder import build_sam3_image_model; assert torch.__version__.startswith("2.15.0")'; \
-    fi && rm -rf /tmp/model-sources /tmp/model-requirements.txt /tmp/torch-constraints.txt
+      pip install --no-cache-dir -c /tmp/torch-constraints.txt -r /tmp/model-requirements.txt && \
+      USE_PERFLIB=0 python -c 'import torch, torchvision, ftfy, regex; from transformers import AutoTokenizer, SiglipModel; from sam3.model_builder import build_sam3_image_model; from depth_pro_2.model import PRESETS; assert torch.__version__.startswith("2.15.0")'; \
+    fi && rm -f /tmp/model-requirements.txt /tmp/runtime-requirements.txt /tmp/torch-constraints.txt
 COPY --chmod=755 scripts/prepare_models.py /usr/local/bin/sfm-prepare-models
 COPY scripts/litetext_export.py /usr/local/bin/litetext_export.py
 COPY scripts/siglip2_export.py /usr/local/bin/siglip2_export.py

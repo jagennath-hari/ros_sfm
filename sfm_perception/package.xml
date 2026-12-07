@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>sfm_perception</name><version>0.2.0</version>
-  <description>SAM 3 and OpenCLIP TensorRT FP16 components with shared CUDA buffers.</description>
+  <description>SAM3-LiteText, SigLIP 2 and Depth Pro 2 TensorRT FP16 components with shared CUDA buffers.</description>
   <maintainer email="jh7454@nyu.edu">Jagennath Hari</maintainer>
   <license>BSD-3-Clause</license>
   <buildtool_depend>ament_cmake</buildtool_depend>

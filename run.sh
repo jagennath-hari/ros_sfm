@@ -8,8 +8,8 @@ Usage: ./run.sh [run|build|smoke|shell|prepare-models] [options] [-- command ...
        ./run.sh <trial1|trial2|trial3|trial4> [options]
        ./run.sh list-datasets
 
-Download/cache the selected recording, initialize pinned submodules, build the
-CUDA -> Jazzy -> LiDAR SLAM -> application stages, and run all components live.
+Initialize pinned submodules, build the CUDA -> Jazzy -> LiDAR SLAM -> application
+stages, download/cache the selected recording, and run all components live.
   --dataset NAME    Demo dataset (default: rtk-slam-construction2)
   --data-dir PATH   Dataset cache (default: data/<dataset-name>)
   --list-datasets   List trial names, recordings, durations and download sizes
@@ -217,9 +217,45 @@ fi
 show() { printf '%q ' "$@"; printf '\n'; }
 if [[ "$dry_run" == false ]]; then
   command -v docker >/dev/null || fail 'Docker is required'
-  docker info >/dev/null
+  docker info >/dev/null || fail 'Cannot access the Docker daemon. Start Docker and allow your user to run docker without sudo.'
+  if [[ "$build" == true ]]; then
+    command -v git >/dev/null || fail 'Git is required to initialize the pinned submodules'
+    docker buildx version >/dev/null || fail 'Docker Buildx with Bake is required; install the docker-buildx-plugin'
+  else
+    docker image inspect "$image" >/dev/null 2>&1 || fail "Image $image is not available locally. Run ./run.sh build first or omit --no-build."
+  fi
+  if [[ -n "$dataset" ]]; then
+    command -v curl >/dev/null || fail 'curl is required for dataset downloads'
+    command -v flock >/dev/null || fail 'flock (util-linux) is required for dataset downloads'
+  fi
   if [[ "$open_rviz" == true && -n "$display_auth" ]]; then
     command -v xauth >/dev/null || fail 'xauth is required for desktop authentication; install xauth or use --headless'
+  fi
+fi
+if [[ "$build" == true ]]; then
+  if [[ "$dry_run" == true ]]; then
+    show git -C "$repo_dir" submodule update --init --recursive --depth 1
+  else
+    git -C "$repo_dir" submodule update --init --recursive --depth 1
+    export LIDARSLAM_REVISION="$(git -C "$repo_dir/external/lidar_slam" rev-parse HEAD)"
+  fi
+  build_command=(docker buildx bake -f docker/docker-bake.hcl --load runtime)
+  if [[ "$dry_run" == true ]]; then
+    printf 'cd %q\n' "$repo_dir"
+    show env "SFM_IMAGE=$image" "BUILD_JOBS=$build_jobs" "${build_command[@]}"
+  else
+    (cd -- "$repo_dir" && SFM_IMAGE="$image" BUILD_JOBS="$build_jobs" "${build_command[@]}")
+  fi
+fi
+[[ "$action" != build ]] || exit 0
+if [[ "$action" == run && ${#custom[@]} -eq 0 && "$device" == cuda ]]; then
+  gpu_check=(docker run --pull=never --rm --network none --gpus all
+    --user "$(id -u):$(id -g)" --env HOME=/tmp --env NVIDIA_DRIVER_CAPABILITIES=all
+    "$image" python -c 'import torch; assert torch.cuda.is_available(), "CUDA unavailable; check the host NVIDIA driver and NVIDIA Container Toolkit"; torch.empty(1, device="cuda"); print("CUDA ready:", torch.cuda.get_device_name(0))')
+  if [[ "$dry_run" == true ]]; then
+    show "${gpu_check[@]}"
+  else
+    "${gpu_check[@]}" || fail 'GPU preflight failed before dataset download. Check the NVIDIA driver/container toolkit, or select --cpu.'
   fi
 fi
 if [[ -n "$dataset" ]]; then
@@ -230,24 +266,6 @@ if [[ -n "$dataset" ]]; then
     download_rtk_slam "$dataset" "$data_dir"
   fi
 fi
-if [[ "$build" == true ]]; then
-  if [[ "$dry_run" == true ]]; then
-    show git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2 external/rtk_slam_eval
-  else
-    command -v git >/dev/null || fail 'git is required to initialize the LiDAR SLAM submodule'
-    git -C "$repo_dir" submodule update --init --recursive --depth 1 -- external/lidar_slam external/open_clip external/efficientsam3 external/depth_pro_2 external/rtk_slam_eval
-    export LIDARSLAM_REVISION="$(git -C "$repo_dir/external/lidar_slam" rev-parse HEAD)"
-  fi
-  build_command=(docker buildx bake -f docker/docker-bake.hcl --load runtime)
-  if [[ "$dry_run" == true ]]; then
-    printf 'cd %q\n' "$repo_dir"
-    show env "SFM_IMAGE=$image" "BUILD_JOBS=$build_jobs" "${build_command[@]}"
-  else
-    docker buildx version >/dev/null
-    (cd -- "$repo_dir" && SFM_IMAGE="$image" BUILD_JOBS="$build_jobs" "${build_command[@]}")
-  fi
-fi
-[[ "$action" != build ]] || exit 0
 if [[ "$open_rviz" == true && -n "$display_auth" ]]; then
   if [[ "$dry_run" == true ]]; then
     printf 'Prepare a temporary Xauthority copy for the selected display (cookie values are never printed).\n'
@@ -310,6 +328,11 @@ else
   if [[ -n "$profile_path" ]]; then
     run_command+=(--mount "type=bind,source=$profile_path,target=/config/profile.yaml,readonly")
   fi
+  if [[ "$action" == run || "$action" == shell ]]; then
+    output_parent="$(dirname -- "$output_path")"
+    if [[ "$dry_run" == false ]]; then mkdir -p -- "$output_parent"; fi
+    run_command+=(--mount "type=bind,source=$output_parent,target=/output")
+  fi
   if [[ "$action" == prepare-models ]]; then
     run_command+=("$image" sfm-prepare-assets --cache /models/cache)
     if [[ "$semantics" != sam3-siglip2 ]]; then run_command+=(--skip-semantics); fi
@@ -322,9 +345,6 @@ else
   elif [[ ${#custom[@]} -gt 0 ]]; then
     run_command+=("$image" "${custom[@]}")
   else
-    output_parent="$(dirname -- "$output_path")"
-    if [[ "$dry_run" == false ]]; then mkdir -p -- "$output_parent"; fi
-    run_command+=(--mount "type=bind,source=$output_parent,target=/output")
     run_command+=("$image" sfm-run --device "$device" --rate "$rate"
       --output "/output/$(basename -- "$output_path")" --semantics "$semantics" --depth-source "$depth_source")
     if [[ -n "$depth_config_path" ]]; then run_command+=(--depth-config /config/depth.yaml); fi

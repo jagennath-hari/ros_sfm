@@ -19,7 +19,7 @@ publisher's overview lists 14:36 for Stadtgarten 2; its released ROS 2 bag spans
 
 ```bash
 ./run.sh list-datasets
-./run.sh trial2                   # download, build, launch the selected sequence
+./run.sh trial2                   # build, download, launch the selected sequence
 ./run.sh trial3 --no-build        # reuse the updated image and cached engines
 ./run.sh trial4 --rate 0.5        # slower playback on a busy machine
 ```
@@ -34,8 +34,9 @@ Each trial uses the same RKO-LIO, graph SLAM, depth and semantic settings, inclu
 deskew, gravity initialization and disabled second downsampling. The selected
 sequence names its profile, upstream trajectory run and `pipeline.json` metadata.
 Download sizes/checksums and required ROS message types have been verified for
-all four releases. Full-sequence runs of the additional trials remain for the
-user to perform; launcher validation does not establish map accuracy. A
+all four releases. Launcher validation does not establish map accuracy; each run
+exports checkpoint/sensor-agreement reports for comparison. See
+[evaluation conventions](evaluation.md). A
 cropped excerpt must retain LiDAR/IMU initialization and static calibration;
 arbitrary cropping can invalidate an otherwise working SLAM setup.
 

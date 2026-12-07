@@ -131,7 +131,7 @@ report explicitly records the evaluator's 0.1-to-30-metre fallback.
 For a saved run mounted under `/output`:
 
 ```bash
-./run.sh --no-build -- sfm-plot-results --run /output/run-trial3-20261206T070202Z-686131
+./run.sh --cpu --no-build -- sfm-plot-results --run /output/run-trial3-20261206T070202Z-686131
 ```
 
 Use `--output /output/custom-plots` for another report directory, or
@@ -145,7 +145,7 @@ python3 scripts/plot_results.py --run output/run-trial3-20261206T070202Z-686131
 For a denser sensor evaluation with the same final exports:
 
 ```bash
-./run.sh --no-build -- sfm-plot-results \
+./run.sh --cpu --no-build -- sfm-plot-results \
   --run /output/run-trial3-20261206T070202Z-686131 \
   --sensor-max-frames 256 --sensor-points-per-frame 4096 \
   --sensor-max-map-points 400000 --sensor-thresholds 0.05 0.1 0.2

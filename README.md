@@ -16,7 +16,27 @@ The images above are from the original ROS 1 demo. They are not ROS 2 validation
 
 ## Docker quick start
 
-Run everything through the repository's Bash launcher:
+Use a Linux host with Git, curl, util-linux (`flock`), and Docker Engine with the
+Buildx plugin. GPU execution needs a compatible NVIDIA driver and NVIDIA Container
+Toolkit configured for Docker. For automatic RViz on a desktop, install `xauth`
+and run from the logged-in X11/XWayland session. No host ROS, CUDA toolkit, Python
+environment or Hugging Face account is needed. See the
+[host setup checklist](docker/README.md#first-run-prerequisites).
+
+Clone this ROS 2 branch and run the launcher:
+
+```bash
+git clone --recurse-submodules --branch feat/ros2-jazzy-cuda-components \
+  https://github.com/jagennath-hari/ros_sfm.git
+cd ros_sfm
+./run.sh
+```
+
+The launcher also initializes missing submodules if you cloned without
+`--recurse-submodules`. It uses the recorded commits, without modifying upstream
+source. Do not run the launcher with `sudo`; give your user Docker access first.
+
+Other launch options:
 
 ```bash
 # Model checkpoints download publicly; no HF approval is needed:
@@ -29,10 +49,12 @@ Run everything through the repository's Bash launcher:
 ./run.sh --model ./models/segmentation.pt
 ```
 
-The launcher downloads **RTK-SLAM Construction Hall 2** (10.7 GB) and its
-published calibration if absent, verifies SHA-256 checksums, initializes pinned
-Git submodules, builds the Docker stages, and starts bag playback after every
-component loads. Interrupted downloads resume; verified files and Docker build
+The launcher checks its prerequisites, initializes pinned Git submodules, builds
+the Docker stages, and verifies GPU access before downloading the dataset.
+It downloads **RTK-SLAM Construction Hall 2** (10.7 GB) and its published
+calibration if absent, verifies SHA-256 checksums, prepares missing FP16 engines,
+and starts bag playback after every component loads. Interrupted downloads resume;
+verified files and Docker build
 layers are reused. Use `--data-dir /path/to/cache` to choose the dataset disk.
 
 Choose another recording with a trial name:

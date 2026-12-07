@@ -14,7 +14,7 @@ cached weights, ONNX assets and engine. The field-of-view network is not loaded:
 ./run.sh prepare-models --no-build
 # Compare against the earlier sparse/registered input-depth pipeline:
 ./run.sh --depth-source input --no-build
-# Dense geometry without SAM/CLIP:
+# Dense geometry without SAM3/SigLIP 2:
 ./run.sh --baseline --depth-source depthpro2 --no-build
 # Override resolution, history, range and reliability:
 ./run.sh --depth-config ./sfm_perception/config/depth.yaml --no-build
@@ -47,7 +47,7 @@ into subsequent frames and compares inverse depth against native PyTorch on a
 natural image with exposure changes and an abrupt mirrored view after warm-up.
 Completed engines can start without the original checkpoint or ONNX files.
 Architecture settings (model/resolution/window) have separate identities from
-runtime range and weight settings. Existing SAM/CLIP engines are unaffected.
+runtime range and weight settings. Existing SAM3/SigLIP 2 engines are unaffected.
 
 ## Units, provenance and fusion
 
@@ -83,7 +83,7 @@ Do not treat completed surfaces as independently measured ground truth.
 
 ## ROS and CUDA ownership
 
-`sfm_perception::DepthPro` runs in the same component container as SAM/CLIP and the
+`sfm_perception::DepthPro` runs in the same component container as SAM3/SigLIP 2 and the
 mapper. The live DepthFrame TypeAdapter carries shared CUDA storage, the original
 RGB message and calibrated CameraInfo. Its serialized Image representation is a
 32FC1 diagnostic view on the profile's `depth_gpu` topic (`/depth/gpu` in the

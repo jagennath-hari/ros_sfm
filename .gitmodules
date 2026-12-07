@@ -1,9 +1,6 @@
 [submodule "lidar_slam"]
 	path = external/lidar_slam
 	url = https://github.com/rsasaki0109/lidar_slam.git
-[submodule "external/open_clip"]
-	path = external/open_clip
-	url = https://github.com/mlfoundations/open_clip.git
 [submodule "external/efficientsam3"]
 	path = external/efficientsam3
 	url = https://github.com/SimonZeng7108/efficientsam3.git

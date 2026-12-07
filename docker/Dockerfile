@@ -28,10 +28,11 @@ RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
 FROM sfm_models_runtime AS runtime
 RUN dpkg-query -W -f='${Status}' libdeflate0 2>/dev/null | grep -q 'install ok installed' || \
     (apt-get update && apt-get install -y --no-install-recommends libdeflate0 && rm -rf /var/lib/apt/lists/*)
-RUN pip install --no-cache-dir "numpy==1.26.4" "matplotlib==3.11.2"
+RUN pip install --no-cache-dir "numpy==1.26.4" "matplotlib==3.11.2" "scipy==1.17.1"
 COPY external/rtk_slam_eval/ground_truth /opt/sfm-reference/rtk-slam/ground_truth
 COPY external/rtk_slam_eval/calib /opt/sfm-reference/rtk-slam/calib
 COPY --chmod=755 scripts/plot_results.py /usr/local/bin/sfm-plot-results
+COPY scripts/reconstruction_metrics.py /usr/local/bin/reconstruction_metrics.py
 WORKDIR /ws
 COPY --from=builder /ws/install /ws/install
 COPY docker/entrypoint.sh /usr/local/bin/sfm-entrypoint

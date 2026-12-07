@@ -303,6 +303,10 @@ On exit, including Ctrl-C, the launcher generates Matplotlib PNG/PDF figures in
 `plots/`. For the RTK-SLAM trials it compares platform positions against the
 publisher's independent surveyed checkpoints, using explicitly reported SE(3)
 alignment. Error statistics and matched checkpoint rows are saved as JSON/CSV.
+The report also evaluates cached predicted depth against measured depth and
+the final reconstructed cloud against sampled measured points, with Chamfer
+distance and precision/recall/F-score curves. These are explicitly labelled
+sensor agreement because the reference measurements also participate in fusion.
 See [plots, ground truth and evaluation conventions](docs/evaluation.md).
 
 The demo exports under `output/run-*/`:

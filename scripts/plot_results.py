@@ -13,6 +13,7 @@ import tempfile
 
 import numpy as np
 import yaml
+from reconstruction_metrics import evaluate_sensors, plot_sensor_metrics, write_tables
 
 REFERENCE_REVISION = 'f2921a58caf5a87c1f4f73b48c6f2a5e35f92924'
 REFERENCE_URL = 'https://github.com/Willyzw/rtk-slam-eval'
@@ -237,7 +238,7 @@ def evaluate(root, reference_root, max_dt):
     return report, traces, details, gt_path
 
 
-def plots(report, traces, details, root, destination):
+def plots(report, traces, details, root, destination, sensor_details):
     os.environ.setdefault('MPLCONFIGDIR', str(Path(tempfile.gettempdir())/f'ros-sfm-matplotlib-{os.getuid()}'))
     import matplotlib
     matplotlib.use('Agg', force=True)
@@ -311,14 +312,19 @@ def plots(report, traces, details, root, destination):
     else:
         for axis in axes:unavailable(axis, 'Live progress was not recorded for this run')
     save(fig,'processing_progress','Observed ROS completion notifications, not model latency or an upstream frame-drop measurement.')
+    plot_sensor_metrics(plt, report['sensor_agreement'], sensor_details, save, unavailable)
     return artifacts
 
 
-def generate(root, output, reference_root, max_dt):
+def generate(root, output, reference_root, max_dt, sensor_options):
     report, traces, details, gt_path=evaluate(root,reference_root,max_dt)
+    semantic = Path(report['source_map_directory'])
+    camera = trajectory(semantic/'trajectory.tum') if 'saved_camera' in traces else None
+    sensor_details = evaluate_sensors(semantic, report, camera, sensor_options)
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.sfm-report-',dir=output.parent) as temporary:
-        staging=Path(temporary);artifacts=plots(report,traces,details,root,staging)
+        staging=Path(temporary);artifacts=plots(report,traces,details,root,staging,sensor_details)
+        artifacts.extend(write_tables(report['sensor_agreement'], sensor_details, staging))
         fields=['method','point_id','environment','checkpoint_timestamp','time_offset_s','dx_m','dy_m','dz_m','error_3d_m']
         with (staging/'checkpoint_errors.csv').open('w',newline='') as target:
             writer=csv.DictWriter(target,fieldnames=fields);writer.writeheader()
@@ -345,13 +351,31 @@ def main():
     candidates=[Path('/opt/sfm-reference/rtk-slam'),Path(__file__).resolve().parents[1]/'external'/'rtk_slam_eval']
     parser.add_argument('--reference-root',type=Path,help='Pinned official RTK-SLAM evaluation data directory',default=next((p for p in candidates if p.is_dir()),candidates[0]))
     parser.add_argument('--max-time-difference',type=float,default=.25)
+    parser.add_argument('--sensor-max-frames',type=int,default=128,help='Evenly spaced cached frames for sensor agreement')
+    parser.add_argument('--sensor-points-per-frame',type=int,default=4096,help='Maximum uniformly sampled measured pixels per frame')
+    parser.add_argument('--sensor-max-map-points',type=int,default=200000,help='Maximum uniformly sampled map points before frustum cropping')
+    parser.add_argument('--sensor-thresholds',type=float,nargs='+',default=[.05,.10,.20],metavar='METRES')
+    parser.add_argument('--sensor-seed',type=int,default=0)
     args=parser.parse_args()
     if not math.isfinite(args.max_time_difference) or args.max_time_difference<=0:parser.error('Time tolerance must be positive and finite')
+    if (not 1<=args.sensor_max_frames<=8192 or not 1<=args.sensor_points_per_frame<=65536 or
+            args.sensor_max_frames*args.sensor_points_per_frame>2000000 or not 1<=args.sensor_max_map_points<=1000000 or args.sensor_seed<0):
+        parser.error('Sensor budgets must be positive: at most 8192 frames, 2,000,000 reference samples and 1,000,000 map samples')
+    if any(not math.isfinite(t) or t<=0 for t in args.sensor_thresholds):parser.error('Surface thresholds must be positive and finite')
+    sensor_options={'max_frames':args.sensor_max_frames,'points_per_frame':args.sensor_points_per_frame,
+                    'max_map_points':args.sensor_max_map_points,'thresholds_m':sorted(set(args.sensor_thresholds)),'seed':args.sensor_seed}
     root=args.run.resolve();output=args.output or root/'plots'
-    report=generate(root,output,args.reference_root,args.max_time_difference)
+    report=generate(root,output,args.reference_root,args.max_time_difference,sensor_options)
     for name,values in report['accuracy'].get('methods',{}).items():
         print(f"{name}: aligned checkpoint RMSE {values['rmse_3d_m']:.3f} m ({values['checkpoint_count']} matched points)")
     if not report['accuracy']['available']:print('Checkpoint accuracy unavailable: '+report['accuracy']['reason'])
+    sensors=report['sensor_agreement']
+    if sensors['depth']['available']:
+        values=sensors['depth']
+        print(f"Depth sensor agreement: RMSE {values['rmse_m']:.3f} m, AbsRel {values['abs_rel']:.3f}, valid prediction coverage {values['valid_prediction_fraction']:.1%}")
+    if sensors['surface']['available']:
+        values=sensors['surface']['groups']['all']
+        print(f"Surface sensor agreement: mean Chamfer {values['chamfer_mean_m']:.3f} m (sampled measured reference; not independent ground truth)")
     print(f'Matplotlib plots and metrics saved to {output}',flush=True)
 
 

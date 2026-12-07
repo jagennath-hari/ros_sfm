@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Run inside the final image: verify playback completion, interruption and errors."""
 import json
+import importlib.util
+import math
 import os
 from pathlib import Path
 import signal
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -11,6 +14,8 @@ import time
 import unittest
 import yaml
 import uuid
+import zlib
+import numpy as np
 import rclpy
 from composition_interfaces.srv import ListNodes
 from ament_index_python.packages import get_package_share_directory
@@ -104,9 +109,11 @@ class SystemChecks(unittest.TestCase):
         metrics = json.loads((plots / 'metrics.json').read_text())
         self.assertFalse(metrics['accuracy']['available'])
         self.assertFalse(metrics['accuracy']['dense_map_accuracy_available'])
+        self.assertFalse(metrics['sensor_agreement']['independent_ground_truth'])
+        self.assertFalse(metrics['sensor_agreement']['held_out'])
         self.assertGreater(metrics['progress_events_received'], 0)
         self.assertEqual(metrics['run']['map_points'], report['map_points'])
-        for name in ('trajectory', 'checkpoint_errors', 'run_summary', 'processing_progress'):
+        for name in ('trajectory', 'checkpoint_errors', 'run_summary', 'processing_progress', 'depth_agreement', 'surface_agreement'):
             self.assertTrue((plots / (name + '.png')).read_bytes().startswith(b'\x89PNG'))
             self.assertTrue((plots / (name + '.pdf')).read_bytes().startswith(b'%PDF'))
 
@@ -207,6 +214,85 @@ class SystemChecks(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('bag playback failed', result.stderr)
         self.assertFalse((self.root / 'failed' / 'run.json').exists())
+
+
+class ReconstructionMetricsChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        module_path = Path(shutil.which('sfm-plot-results')).with_name('reconstruction_metrics.py')
+        spec = importlib.util.spec_from_file_location('reconstruction_metrics', module_path)
+        cls.metrics = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.metrics)
+
+    def test_surface_distances_and_threshold_scores(self):
+        # Both directed distances are [0, 1] metres: hand-computable, unsquared.
+        points = np.array([[0., 0., 0.], [2., 0., 0.]])
+        reference = np.array([[0., 0., 0.], [1., 0., 0.]])
+        stats, forward, reverse = self.metrics.cloud_distances(points, reference, [.5, 1.], 1)
+        np.testing.assert_allclose(forward, [0., 1.])
+        np.testing.assert_allclose(reverse, [0., 1.])
+        self.assertEqual(stats['chamfer_mean_m'], .5)
+        self.assertAlmostEqual(stats['map_to_reference']['rmse_m'], math.sqrt(.5))
+        self.assertEqual(stats['thresholds'][0]['f1'], .5)
+        self.assertEqual(stats['thresholds'][1]['f1'], 1.)
+
+    def test_depth_and_surface_use_raw_predictions_and_final_corrected_pose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root/'observations'
+            cache.mkdir()
+            stamp = 100_000_000_000
+            frame = b'custom_optical'
+            data = bytearray(struct.pack('<q', stamp))
+            # Original pose deliberately differs from the final optimized pose.
+            data.extend(np.eye(4, dtype='<f8').tobytes(order='F'))
+            data.extend(struct.pack('<4d', 1., 1., 0., 0.))
+            data.extend(struct.pack('<Q', len(frame)) + frame)
+            images = [(np.zeros((1, 3, 3), dtype='u1'), 16),
+                      (np.full((1, 3), 2., dtype='<f4'), 5),
+                      (np.ones((1, 3), dtype='<f4'), 5),
+                      (np.ones((1, 3), dtype='u1'), 0),
+                      (None, 0), (np.zeros((1, 3), dtype='u1'), 0),
+                      (np.array([[2., 4., 0.]], dtype='<f4'), 5)]
+            for image, kind in images:
+                data.extend(struct.pack('<iiiQ', *(image.shape[:2] if image is not None else (0, 0)), kind,
+                                        image.nbytes if image is not None else 0))
+                if image is not None:
+                    data.extend(image.tobytes())
+            data.extend(struct.pack('<IQQQ', 1, 0, 0, 0))
+            compressed = zlib.compress(data)
+            record = cache/'frame-00000000.sfmz'
+            record.write_bytes(struct.pack('<QQQI', 0x324c4e4a4d4653, len(data), len(compressed), zlib.crc32(data)) + compressed)
+            (cache/'index.jsonl').write_text(json.dumps({'stamp_ns': stamp, 'file': record.name})+'\n')
+            (root/'revision.json').write_text(json.dumps({'coordinate_frame': 'map', 'cache_relative_to_run': 'observations'}))
+            (root/'depth_model.yaml').write_text('min_depth: 0.1\nmax_depth: 10.0\n')
+            # A 90-degree rotation about z, then translation [1, 2, 3].
+            final = np.array([[100., 1., 2., 3., 0., 0., math.sqrt(.5), math.sqrt(.5)]])
+            header = ('VERSION 0.7\nFIELDS x y z depth_source\nSIZE 4 4 4 4\nTYPE F F F U\n'
+                      'COUNT 1 1 1 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA binary\n')
+            payload = b''.join(struct.pack('<fffI', 1., y, 5., source) for y, source in [(2., 1), (4., 2), (6., 3)])
+            (root/'map.pcd').write_bytes(header.encode()+payload)
+            report = {'run': {'cached_observations': 1, 'map_points': 3, 'pose_revision': 7}}
+            options = {'max_frames': 1, 'points_per_frame': 3, 'max_map_points': 3, 'thresholds_m': [.05, .1], 'seed': 0}
+            self.metrics.evaluate_sensors(root, report, final, options)
+            result = report['sensor_agreement']
+            self.assertFalse(result['independent_ground_truth'])
+            self.assertFalse(result['held_out'])
+            self.assertEqual(result['pose_revision'], 7)
+            self.assertAlmostEqual(result['depth']['rmse_m'], math.sqrt(2.))
+            self.assertEqual(result['depth']['abs_rel'], .5)
+            self.assertEqual(result['depth']['delta1'], .5)
+            self.assertEqual(result['depth']['invalid_predictions'], 1)
+            self.assertAlmostEqual(result['depth']['valid_prediction_fraction'], 2/3)
+            self.assertLess(result['surface']['groups']['all']['chamfer_mean_m'], 1e-6)
+            self.assertEqual(result['surface']['groups']['all']['thresholds'][0]['f1'], 1.)
+            self.assertEqual(len(result['surface']['groups']), 4)
+            # Corruption must fail, rather than silently producing favourable errors.
+            corrupted = bytearray(record.read_bytes())
+            corrupted[24] ^= 1
+            record.write_bytes(corrupted)
+            with self.assertRaises(ValueError):
+                self.metrics.read_observation(record, stamp)
 
 
 if __name__ == '__main__':

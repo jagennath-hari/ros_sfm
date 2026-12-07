@@ -59,6 +59,7 @@ external/depth_pro_2/**/__pycache__
 !cmake/**
 
 !scripts/plot_results.py
+!scripts/reconstruction_metrics.py
 !external/rtk_slam_eval/
 !external/rtk_slam_eval/ground_truth/
 !external/rtk_slam_eval/ground_truth/**

@@ -1,0 +1,18 @@
+schema_version: 1
+name: synthetic_calibrated_rgbd
+# Synthetic calibration for integration checks only. Not a real sensor rig.
+topics:
+  rgb: /system_test/rgb
+  depth: /system_test/depth
+  camera_info: /system_test/info
+  odometry: /system_test/odom
+static_transforms:
+  - name: body_to_optical
+    parent: body
+    child: optical
+    translation: [0.25, 0.0, 0.0]
+    quaternion: [0.0, 0.0, 0.0, 1.0]
+mapper:
+  pixel_stride: 1
+  leaf_size: 0.001
+adapters: []

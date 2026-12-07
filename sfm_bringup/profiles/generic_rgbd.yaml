@@ -1,0 +1,13 @@
+schema_version: 1
+name: generic_registered_rgbd
+# Existing drivers/bags supply the actual frame IDs, calibration and dynamic poses.
+# All input images must already be rectified/registered to the RGB optical frame.
+topics:
+  rgb: rgb/image
+  depth: depth/image
+  camera_info: camera_info
+  odometry: odometry
+static_transforms: []
+mapper: {}
+# Optional C++ component adapters run in the mapper's container with IPC enabled.
+adapters: []

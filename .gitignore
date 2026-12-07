@@ -1,0 +1,8 @@
+build/
+install/
+log/
+data/
+output/
+models/cache/
+__pycache__/
+*.pyc

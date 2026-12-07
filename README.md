@@ -153,6 +153,8 @@ BSD-3-Clause. See [LICENSE](LICENSE) and [CITATION.cff](CITATION.cff).
 This demo builds on the following projects. Please consider citing their authors
 if you use their models or code:
 
+**lidar_slam**
+
 ```txt
 @misc{sasaki2026lidarslam,
   author    = {Ryohei Sasaki},
@@ -162,7 +164,11 @@ if you use their models or code:
   note      = {Computer software, Version 0.13.0},
   url       = {https://github.com/rsasaki0109/lidar_slam}
 }
+```
 
+**Depth Pro 2**
+
+```txt
 @article{DepthPro2:2026:arxiv,
   author    = {Peiyun Hu and Marko Mihajlovic and Lyndon Duong and
                Lahav Lipson and Wei Dong and Ama\"{e}l Delaunoy and
@@ -172,7 +178,11 @@ if you use their models or code:
   year      = {2026},
   url       = {https://arxiv.org/abs/2611.26603}
 }
+```
 
+**SAM 3**
+
+```txt
 @misc{carion2025sam3segmentconcepts,
   author    = {Nicolas Carion and Laura Gustafson and Yuan-Ting Hu and
                Shoubhik Debnath and Ronghang Hu and Didac Suris and
@@ -192,7 +202,11 @@ if you use their models or code:
   archivePrefix = {arXiv},
   url       = {https://arxiv.org/abs/2511.16719}
 }
+```
 
+**SigLIP 2**
+
+```txt
 @article{tschannen2025siglip2,
   author    = {Michael Tschannen and Alexey Gritsenko and Xiao Wang and
                Muhammad Ferjad Naeem and Ibrahim Alabdulmohsin and

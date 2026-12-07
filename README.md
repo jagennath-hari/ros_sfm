@@ -9,6 +9,21 @@ camera and LiDAR data. Maps update when SLAM corrects the trajectory.
 
 *Trial 1: Construction Hall 2. The recording plays at 6× speed.*
 
+<details>
+<summary>Trial 2: Construction Hall 1 — RGB and semantic maps</summary>
+
+**RGB reconstruction**
+
+![Trial 2 RGB reconstruction in RViz2](assets/trial2_rgb.gif)
+
+*The recording plays at 6× speed.*
+
+**Semantic feature regions**
+
+![Trial 2 semantic feature regions in RViz2](assets/trial2_semantic.png)
+
+</details>
+
 ## Requirements
 
 A Linux machine with an NVIDIA GPU, a compatible driver, Docker with Buildx,
@@ -47,17 +62,17 @@ Only the selected recording downloads.
 Close RViz2 or press Ctrl-C to finish. Maps, scene graphs, trajectories and
 Matplotlib metric plots are saved under `output/`.
 
-Trial 1 results:
+Trial 1 is Construction Hall 2; trial 2 is Construction Hall 1.
 
-| Metric | Value |
-| --- | ---: |
-| Final mapping position RMSE | 0.064 m |
-| Online LiDAR odometry position RMSE | 0.053 m |
-| Predicted depth RMSE against LiDAR | 2.959 m |
-| Surface mean Chamfer distance | 0.104 m |
-| Surface F-score at 10 cm | 67.1% |
+| Metric | Trial 1 | Trial 2 |
+| --- | ---: | ---: |
+| Final mapping position RMSE | 0.064 m | 0.215 m |
+| Online LiDAR odometry position RMSE | 0.053 m | 0.211 m |
+| Predicted depth RMSE against LiDAR | 2.959 m | 3.211 m |
+| Surface mean Chamfer distance | 0.104 m | 0.115 m |
+| Surface F-score at 10 cm | 67.1% | 62.3% |
 
-Position errors use SE(3) alignment against all 16 surveyed checkpoints.
+Position errors use SE(3) alignment against all 16 surveyed checkpoints per trial.
 Depth and surface scores measure sampled LiDAR agreement, not independent
 reconstruction accuracy.
 
@@ -92,6 +107,40 @@ reconstruction accuracy.
 [Checkpoint CSV](assets/trial1/checkpoint_errors.csv) ·
 [Depth CSV](assets/trial1/depth_agreement.csv) ·
 [Surface CSV](assets/trial1/surface_agreement.csv)
+
+</details>
+
+<details>
+<summary>Trial 2 plots and full results</summary>
+
+**Trajectory** ([PDF](assets/trial2/trajectory.pdf))
+
+![Trial 2 trajectory and surveyed checkpoints](assets/trial2/trajectory.png)
+
+**Checkpoint position errors** ([PDF](assets/trial2/checkpoint_errors.pdf))
+
+![Trial 2 SE(3)-aligned checkpoint position errors](assets/trial2/checkpoint_errors.png)
+
+**Depth agreement** ([PDF](assets/trial2/depth_agreement.pdf))
+
+![Trial 2 predicted depth versus measured LiDAR depth](assets/trial2/depth_agreement.png)
+
+**Surface agreement** ([PDF](assets/trial2/surface_agreement.pdf))
+
+![Trial 2 surface distances and precision, recall and F-score](assets/trial2/surface_agreement.png)
+
+**Mapping summary** ([PDF](assets/trial2/run_summary.pdf))
+
+![Trial 2 map and scene graph diagnostics](assets/trial2/run_summary.png)
+
+**Processing progress** ([PDF](assets/trial2/processing_progress.pdf))
+
+![Trial 2 observed mapping progress](assets/trial2/processing_progress.png)
+
+[Full metrics](assets/trial2/metrics.json) ·
+[Checkpoint CSV](assets/trial2/checkpoint_errors.csv) ·
+[Depth CSV](assets/trial2/depth_agreement.csv) ·
+[Surface CSV](assets/trial2/surface_agreement.csv)
 
 </details>
 

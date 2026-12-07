@@ -2,6 +2,7 @@
 """Run inside the final image: verify playback completion, interruption and errors."""
 import json
 import importlib.util
+import importlib.machinery
 import math
 import os
 from pathlib import Path
@@ -223,6 +224,35 @@ class ReconstructionMetricsChecks(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('reconstruction_metrics', module_path)
         cls.metrics = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.metrics)
+        loader = importlib.machinery.SourceFileLoader('sfm_run_validation', shutil.which('sfm-run'))
+        runner_spec = importlib.util.spec_from_loader(loader.name, loader)
+        cls.runner = importlib.util.module_from_spec(runner_spec)
+        loader.exec_module(cls.runner)
+
+    def test_single_submap_allows_empty_graph_but_incomplete_exports_fail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'semantic_map').mkdir()
+            (root/'lidar_slam').mkdir()
+            for name in ('semantic_map/map.pcd', 'semantic_map/run.json', 'semantic_map/trajectory.tum', 'lidar_slam/map.pcd'):
+                (root/name).write_text('exported\n')
+            trajectory = root/'lidar_slam'/'trajectory_optimized.tum'
+            trajectory.write_text('100 0 0 0 0 0 0 1\n')
+            bundle = root/'lidar_slam'/'map_bundle.yaml'
+            bundle.write_text('submap_count: 1\nloop_edge_count: 0\n')
+            (root/'lidar_slam'/'pose_graph.g2o').touch()
+            self.runner.verify_dataset_files(root)
+            for invalid in ('submap_count: 2\nloop_edge_count: 0\n', 'submap_count: 1\nloop_edge_count: 1\n'):
+                bundle.write_text(invalid)
+                with self.assertRaisesRegex(RuntimeError, 'Pose-graph export is empty'):
+                    self.runner.verify_dataset_files(root)
+            bundle.write_text('submap_count: 1\nloop_edge_count: 0\n')
+            trajectory.write_text('100 0 0 0 0 0 0 1\n101 1 0 0 0 0 0 1\n')
+            with self.assertRaisesRegex(RuntimeError, 'Pose-graph export is empty'):
+                self.runner.verify_dataset_files(root)
+            (root/'semantic_map'/'map.pcd').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'semantic_map/map.pcd'):
+                self.runner.verify_dataset_files(root)
 
     def test_surface_distances_and_threshold_scores(self):
         # Both directed distances are [0, 1] metres: hand-computable, unsquared.

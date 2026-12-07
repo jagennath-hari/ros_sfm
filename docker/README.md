@@ -307,6 +307,11 @@ The dataset profile also requests upstream `/map_save` and checks that the
 expected export files exist. Docker's stop signal is SIGINT; the launcher allows
 360 seconds for queued processing and exports. Inputs are read-only mounts;
 outputs use the calling user's UID/GID. Containers are removed after exit.
+An early interrupted run with one SLAM submap can legitimately export an empty
+`pose_graph.g2o`: there are no active optimization edges yet. The supervisor
+accepts this only when the bundle declares one submap and zero loop edges and
+contains exactly one valid optimized pose. Missing maps/trajectories and empty
+graphs for larger runs remain failures.
 
 Default `./run.sh` initializes the declared submodules, builds the image, verifies
 CUDA access, downloads or verifies Construction Hall 2 and its calibration,

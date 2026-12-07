@@ -31,6 +31,34 @@ def stop(process):
     raise RuntimeError(f'child process {process.pid} did not stop')
 
 
+def verify_dataset_files(root):
+    root = Path(root)
+    required = ['semantic_map/map.pcd', 'semantic_map/run.json', 'semantic_map/trajectory.tum',
+                'lidar_slam/map.pcd', 'lidar_slam/map_bundle.yaml', 'lidar_slam/trajectory_optimized.tum']
+    missing = [name for name in required if not (root/name).is_file() or (root/name).stat().st_size == 0]
+    if missing:
+        raise RuntimeError('Required map/trajectory export missing or empty: '+', '.join(missing))
+    graph = root/'lidar_slam'/'pose_graph.g2o'
+    if not graph.is_file():
+        raise RuntimeError('Required pose-graph export missing: lidar_slam/pose_graph.g2o')
+    if graph.stat().st_size:
+        return
+    bundle = yaml.safe_load((root/'lidar_slam'/'map_bundle.yaml').read_text())
+    rows = [line.split() for line in (root/'lidar_slam'/'trajectory_optimized.tum').read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith('#')]
+    try:
+        single_pose = len(rows) == 1 and len(rows[0]) == 8 and all(math.isfinite(float(v)) for v in rows[0])
+        single_pose = single_pose and sum(float(v)**2 for v in rows[0][4:8]) > 1e-16
+    except (ValueError, OverflowError):
+        single_pose = False
+    # g2o serializes active graph elements. A lone fixed submap has no active
+    # edges/vertices to write, but its map and one-pose trajectory are valid.
+    if not (isinstance(bundle, dict) and bundle.get('submap_count') == 1 and
+            bundle.get('loop_edge_count') == 0 and single_pose):
+        raise RuntimeError('Pose-graph export is empty for a run that is not a single-submap trajectory')
+    print('Single SLAM submap: no active pose-graph edges; map and trajectory exported.', flush=True)
+
+
 def main():
     from sfm_bringup.datasets import RTK_DATASETS, rtk_dataset
     parser = argparse.ArgumentParser(description=__doc__)
@@ -231,12 +259,7 @@ def main():
 
     def verify_dataset_exports():
         root = Path(args.output)
-        required = [root/'semantic_map'/'map.pcd', root/'semantic_map'/'run.json',
-                    root/'semantic_map'/'trajectory.tum', root/'lidar_slam'/'map.pcd',
-                    root/'lidar_slam'/'map_bundle.yaml', root/'lidar_slam'/'pose_graph.g2o',
-                    root/'lidar_slam'/'trajectory_optimized.tum']
-        if any(not path.is_file() or path.stat().st_size == 0 for path in required):
-            raise RuntimeError('A required map/trajectory export is missing; inspect the run logs')
+        verify_dataset_files(root)
         if depth_bundle:
             depth_report=json.loads((root/'semantic_map'/'run.json').read_text())
             if not depth_report.get('gpu_depth_enabled') or not (root/'semantic_map'/'depth_model.yaml').is_file():

@@ -6,3 +6,6 @@ output/
 models/cache/
 __pycache__/
 *.pyc
+# Keep source screen recordings local; publish compact GIF previews instead.
+assets/*.mkv
+assets/*.webm

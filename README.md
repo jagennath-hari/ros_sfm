@@ -148,57 +148,60 @@ See [evaluation details](docs/evaluation.md) for what the metrics measure.
 
 BSD-3-Clause. See [LICENSE](LICENSE) and [CITATION.cff](CITATION.cff).
 
-## Acknowledgments and references
+## BibTeX citation
 
-We thank the authors and contributors of the models, mapping software and dataset
-that make this demo possible:
+This demo builds on the following projects. Please consider citing their authors
+if you use their models or code:
 
-- **LiDAR SLAM:** Sasaki, R. (2026). *lidar_slam* (Version 0.13.0)
-  [Computer software]. [Repository](https://github.com/rsasaki0109/lidar_slam).
-- **LiDAR-inertial odometry:** Malladi, M. V. R., Guadagnino, T., Lobefaro, L.,
-  & Stachniss, C. (2026). *A Robust Approach for LiDAR-Inertial Odometry Without
-  Sensor-Specific Modeling* (RKO-LIO). [Paper](https://doi.org/10.1109/LRA.2026.3685966)
-  · [Code](https://github.com/PRBonn/rko_lio).
-- **Automatic segmentation checkpoint:** Zeng, C., et al. (2026).
-  *SAM3-LiteText: An Anatomical Study of the SAM3 Text Encoder for Efficient
-  Vision-Language Segmentation*. We use the LiteText-S1-16 checkpoint.
-  [Paper](https://arxiv.org/abs/2602.12173)
-  · [Weights](https://huggingface.co/Simon7108528/EfficientSAM3).
-- **Segmentation implementation:** Zeng, C., et al. (2025).
-  *EfficientSAM3: Progressive Hierarchical Distillation for Video Concept
-  Segmentation from SAM1, 2, and 3*.
-  [Paper](https://arxiv.org/abs/2511.15833)
-  · [Code](https://github.com/SimonZeng7108/efficientsam3).
-- **Underlying segmentation model:** Carion, N., et al. (2025).
-  *SAM 3: Segment Anything with Concepts*.
-  [Paper](https://arxiv.org/abs/2511.16719)
-  · [Code](https://github.com/facebookresearch/sam3).
-- **Region and text embeddings:** Tschannen, M., et al. (2025).
-  *SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic
-  Understanding, Localization, and Dense Features*. We use the Base patch16-256 model.
-  [Paper](https://arxiv.org/abs/2502.14786)
-  · [Weights](https://huggingface.co/google/siglip2-base-patch16-256).
-- **Dense depth:** Hu, P., et al. (2026).
-  *Depth Pro 2: Sharp and Temporally Consistent Metric Monocular Depth*.
-  We use the Small model. [Paper](https://arxiv.org/abs/2611.26603)
-  · [Code](https://github.com/apple-aiml-research/ml-depth-pro-2).
-- **Model foundations:** Vasu, P. K. A., et al. (2024).
-  *MobileCLIP: Fast Image-Text Models through Multi-Modal Reinforced Training*
-  ([paper](https://arxiv.org/abs/2311.17049)), the text encoder architecture in
-  the LiteText checkpoint; and Siméoni, O., et al. (2025). *DINOv3*
-  ([paper](https://arxiv.org/abs/2508.10104)), on which Depth Pro 2 builds.
-- **Dataset, calibration and surveyed reference:** Zhang, W., Ress, V.,
-  Skuddis, D., Soergel, U., & Haala, N. (2025).
-  *An RTK-SLAM Dataset for Absolute Accuracy Evaluation in GNSS-Degraded
-  Environments*. [Dataset](https://huggingface.co/datasets/Willyzw/rtk-slam-dataset)
-  · [Evaluation and reference data](https://github.com/Willyzw/rtk-slam-eval).
+```txt
+@misc{sasaki2026lidarslam,
+  author    = {Ryohei Sasaki},
+  title     = {{lidar_slam}},
+  year      = {2026},
+  version   = {0.13.0},
+  note      = {Computer software, Version 0.13.0},
+  url       = {https://github.com/rsasaki0109/lidar_slam}
+}
 
-We also thank the contributors to [ROS 2](https://docs.ros.org/en/jazzy/),
-[RViz2](https://github.com/ros2/rviz), [Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds),
-[PCL](https://pointclouds.org/), [CUDA](https://developer.nvidia.com/cuda-toolkit),
-[TensorRT](https://developer.nvidia.com/tensorrt), [PyTorch](https://pytorch.org/),
-[Transformers](https://github.com/huggingface/transformers),
-[OpenCLIP](https://github.com/mlfoundations/open_clip),
-[timm](https://github.com/huggingface/pytorch-image-models),
-[ONNX](https://onnx.ai/) and [Matplotlib](https://matplotlib.org/).
-Upstream code, model weights and datasets retain their respective licenses and notices.
+@article{DepthPro2:2026:arxiv,
+  author    = {Peiyun Hu and Marko Mihajlovic and Lyndon Duong and
+               Lahav Lipson and Wei Dong and Ama\"{e}l Delaunoy and
+               Stephan R. Richter and Vladlen Koltun},
+  title     = {{Depth Pro 2: Sharp and Temporally Consistent Metric Monocular Depth}},
+  journal   = {arXiv preprint arXiv:2611.26603},
+  year      = {2026},
+  url       = {https://arxiv.org/abs/2611.26603}
+}
+
+@misc{carion2025sam3segmentconcepts,
+  author    = {Nicolas Carion and Laura Gustafson and Yuan-Ting Hu and
+               Shoubhik Debnath and Ronghang Hu and Didac Suris and
+               Chaitanya Ryali and Kalyan Vasudev Alwala and Haitham Khedr and
+               Andrew Huang and Jie Lei and Tengyu Ma and Baishan Guo and
+               Arpit Kalla and Markus Marks and Joseph Greer and Meng Wang and
+               Peize Sun and Roman R{\"a}dle and Triantafyllos Afouras and
+               Effrosyni Mavroudi and Katherine Xu and Tsung-Han Wu and
+               Yu Zhou and Liliane Momeni and Rishi Hazra and Shuangrui Ding and
+               Sagar Vaze and Francois Porcher and Feng Li and Siyuan Li and
+               Aishwarya Kamath and Ho Kei Cheng and Piotr Doll{\'a}r and
+               Nikhila Ravi and Kate Saenko and Pengchuan Zhang and
+               Christoph Feichtenhofer},
+  title     = {{SAM 3: Segment Anything with Concepts}},
+  year      = {2025},
+  eprint    = {2511.16719},
+  archivePrefix = {arXiv},
+  url       = {https://arxiv.org/abs/2511.16719}
+}
+
+@article{tschannen2025siglip2,
+  author    = {Michael Tschannen and Alexey Gritsenko and Xiao Wang and
+               Muhammad Ferjad Naeem and Ibrahim Alabdulmohsin and
+               Nikhil Parthasarathy and Talfan Evans and Lucas Beyer and
+               Ye Xia and Basil Mustafa and Olivier H{\'e}naff and
+               Jeremiah Harmsen and Andreas Steiner and Xiaohua Zhai},
+  title     = {{SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic Understanding, Localization, and Dense Features}},
+  journal   = {arXiv preprint arXiv:2502.14786},
+  year      = {2025},
+  url       = {https://arxiv.org/abs/2502.14786}
+}
+```

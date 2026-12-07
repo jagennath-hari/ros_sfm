@@ -147,3 +147,58 @@ reconstruction accuracy.
 See [evaluation details](docs/evaluation.md) for what the metrics measure.
 
 BSD-3-Clause. See [LICENSE](LICENSE) and [CITATION.cff](CITATION.cff).
+
+## Acknowledgments and references
+
+We thank the authors and contributors of the models, mapping software and dataset
+that make this demo possible:
+
+- **LiDAR SLAM:** Sasaki, R. (2026). *lidar_slam* (Version 0.13.0)
+  [Computer software]. [Repository](https://github.com/rsasaki0109/lidar_slam).
+- **LiDAR-inertial odometry:** Malladi, M. V. R., Guadagnino, T., Lobefaro, L.,
+  & Stachniss, C. (2026). *A Robust Approach for LiDAR-Inertial Odometry Without
+  Sensor-Specific Modeling* (RKO-LIO). [Paper](https://doi.org/10.1109/LRA.2026.3685966)
+  · [Code](https://github.com/PRBonn/rko_lio).
+- **Automatic segmentation checkpoint:** Zeng, C., et al. (2026).
+  *SAM3-LiteText: An Anatomical Study of the SAM3 Text Encoder for Efficient
+  Vision-Language Segmentation*. We use the LiteText-S1-16 checkpoint.
+  [Paper](https://arxiv.org/abs/2602.12173)
+  · [Weights](https://huggingface.co/Simon7108528/EfficientSAM3).
+- **Segmentation implementation:** Zeng, C., et al. (2025).
+  *EfficientSAM3: Progressive Hierarchical Distillation for Video Concept
+  Segmentation from SAM1, 2, and 3*.
+  [Paper](https://arxiv.org/abs/2511.15833)
+  · [Code](https://github.com/SimonZeng7108/efficientsam3).
+- **Underlying segmentation model:** Carion, N., et al. (2025).
+  *SAM 3: Segment Anything with Concepts*.
+  [Paper](https://arxiv.org/abs/2511.16719)
+  · [Code](https://github.com/facebookresearch/sam3).
+- **Region and text embeddings:** Tschannen, M., et al. (2025).
+  *SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic
+  Understanding, Localization, and Dense Features*. We use the Base patch16-256 model.
+  [Paper](https://arxiv.org/abs/2502.14786)
+  · [Weights](https://huggingface.co/google/siglip2-base-patch16-256).
+- **Dense depth:** Hu, P., et al. (2026).
+  *Depth Pro 2: Sharp and Temporally Consistent Metric Monocular Depth*.
+  We use the Small model. [Paper](https://arxiv.org/abs/2611.26603)
+  · [Code](https://github.com/apple-aiml-research/ml-depth-pro-2).
+- **Model foundations:** Vasu, P. K. A., et al. (2024).
+  *MobileCLIP: Fast Image-Text Models through Multi-Modal Reinforced Training*
+  ([paper](https://arxiv.org/abs/2311.17049)), the text encoder architecture in
+  the LiteText checkpoint; and Siméoni, O., et al. (2025). *DINOv3*
+  ([paper](https://arxiv.org/abs/2508.10104)), on which Depth Pro 2 builds.
+- **Dataset, calibration and surveyed reference:** Zhang, W., Ress, V.,
+  Skuddis, D., Soergel, U., & Haala, N. (2025).
+  *An RTK-SLAM Dataset for Absolute Accuracy Evaluation in GNSS-Degraded
+  Environments*. [Dataset](https://huggingface.co/datasets/Willyzw/rtk-slam-dataset)
+  · [Evaluation and reference data](https://github.com/Willyzw/rtk-slam-eval).
+
+We also thank the contributors to [ROS 2](https://docs.ros.org/en/jazzy/),
+[RViz2](https://github.com/ros2/rviz), [Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds),
+[PCL](https://pointclouds.org/), [CUDA](https://developer.nvidia.com/cuda-toolkit),
+[TensorRT](https://developer.nvidia.com/tensorrt), [PyTorch](https://pytorch.org/),
+[Transformers](https://github.com/huggingface/transformers),
+[OpenCLIP](https://github.com/mlfoundations/open_clip),
+[timm](https://github.com/huggingface/pytorch-image-models),
+[ONNX](https://onnx.ai/) and [Matplotlib](https://matplotlib.org/).
+Upstream code, model weights and datasets retain their respective licenses and notices.

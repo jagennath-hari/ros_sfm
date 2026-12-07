@@ -1,7 +1,8 @@
 # Semantic Structure From Motion for Depth Cameras (ros_sfm)
 
-ROS 2 Jazzy port of the semantic RGB-D mapper. The ROS 1 implementation remains
-on the `semantic_sfm` branch. This branch accepts rectified RGB, registered metric
+ROS 2 Jazzy port of the semantic RGB-D mapper. The ROS 1 implementation is
+available at the [pre-port revision](https://github.com/jagennath-hari/ros_sfm/tree/b331738f1e4de294f01f1e65ee62ba08118185a3).
+This branch accepts rectified RGB, registered metric
 depth, camera calibration and external odometry. The default demo supplies these
 from live LiDAR SLAM and a calibrated camera/LiDAR projection adapter.
 The mapper and calibrated TF tree are ROS 2 C++ components. Dataset profiles wire

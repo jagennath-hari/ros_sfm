@@ -1,0 +1,28 @@
+name: ROS 2 Jazzy
+on: [push, pull_request]
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    env:
+      SFM_IMAGE: ros-sfm:ci
+      TORCH_FLAVOR: cpu
+      SFM_BUILD_TESTING: "ON"
+      SFM_WITH_TENSORRT: "OFF"
+      CUDA_RUNTIME_IMAGE: ubuntu:24.04
+      CUDA_DEVEL_IMAGE: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node.js 24)
+        with:
+          submodules: recursive
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1 (Node.js 24)
+      - name: Check launcher argument handling
+        run: python3 -m unittest discover -s docker/test -p 'test_*.py'
+      - name: Build and run mapping unit tests
+        run: ./run.sh build
+      - name: Check runtime packaging, millimetre depth and CPU segmentation
+        run: ./run.sh smoke --cpu --no-build
+      - name: Check automatic playback, interruption and failure reporting
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$PWD/docker/test/system_smoke.py,target=/system_smoke.py,readonly" \
+            "$SFM_IMAGE" python3 /system_smoke.py

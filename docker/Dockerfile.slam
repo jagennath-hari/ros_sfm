@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+FROM sfm_ros2_devel AS devel
+USER root
+WORKDIR /slam_ws
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git python3-rosdep ros-jazzy-rosbag2-storage-mcap \
+    && rm -rf /var/lib/apt/lists/*
+COPY external/lidar_slam/graph_based_slam /slam_ws/src/lidar_slam/graph_based_slam
+COPY external/lidar_slam/lidarslam_msgs /slam_ws/src/lidar_slam/lidarslam_msgs
+COPY external/lidar_slam/lidarslam_plugin_interfaces /slam_ws/src/lidar_slam/lidarslam_plugin_interfaces
+COPY external/lidar_slam/lidarslam_default_plugins /slam_ws/src/lidar_slam/lidarslam_default_plugins
+COPY external/lidar_slam/lidarslam_registration_loader /slam_ws/src/lidar_slam/lidarslam_registration_loader
+COPY external/lidar_slam/lidarslam_fake_registration_plugins /slam_ws/src/lidar_slam/lidarslam_fake_registration_plugins
+COPY external/lidar_slam/Thirdparty/ndt_omp_ros2 /slam_ws/src/lidar_slam/Thirdparty/ndt_omp_ros2
+COPY external/lidar_slam/Thirdparty/rko_lio /slam_ws/src/lidar_slam/Thirdparty/rko_lio
+COPY external/lidar_slam/configs /slam_ws/src/lidar_slam/configs
+COPY external/lidar_slam/tools /slam_ws/src/lidar_slam/tools
+RUN source /opt/ros/jazzy/setup.bash && \
+    if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then rosdep init; fi && \
+    rosdep update --rosdistro jazzy && apt-get update && \
+    rosdep install --from-paths src --ignore-src --rosdistro jazzy -r -y && \
+    rm -rf /var/lib/apt/lists/*
+ARG LIDARSLAM_REVISION=3175cbddcad86cf5fd68dc8d6c7b5415620eaf53
+ARG BUILD_JOBS=auto
+RUN source /opt/ros/jazzy/setup.bash && \
+    sfm-build --install-base /opt/lidar_slam \
+      --packages-up-to rko_lio graph_based_slam \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DRKO_LIO_BUILD_TESTS=OFF -DGRAPH_BASED_SLAM_ENABLE_3D_BBS=OFF --no-warn-unused-cli
+COPY external/lidar_slam/lidarslam/param/lidarslam.yaml /opt/lidar_slam/share/integration/graph.yaml
+COPY external/lidar_slam/docker/collect_runtime_apt_packages.py /tmp/slam_runtime_packages.py
+COPY docker/slam_runtime.py /tmp/slam_runtime.py
+RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
+    python3 /tmp/slam_runtime.py collect --collector /tmp/slam_runtime_packages.py && \
+    printf '%s\n' "$LIDARSLAM_REVISION" > /opt/lidar_slam/share/integration/revision
+
+FROM sfm_ros2_runtime AS runtime
+USER root
+COPY --from=devel /tmp/slam-runtime-apt.txt /tmp/slam-runtime-apt.txt
+RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /tmp/slam-runtime-apt.txt \
+    && rm /tmp/slam-runtime-apt.txt && rm -rf /var/lib/apt/lists/*
+COPY --from=devel /opt/lidar_slam /opt/lidar_slam
+COPY --from=devel /tmp/slam_runtime_packages.py /tmp/slam_runtime_packages.py
+COPY docker/slam_runtime.py /tmp/slam_runtime.py
+RUN source /opt/ros/jazzy/setup.bash && source /opt/lidar_slam/setup.bash && \
+    python3 /tmp/slam_runtime.py verify --collector /tmp/slam_runtime_packages.py && \
+    rm /tmp/slam_runtime.py /tmp/slam_runtime_packages.py

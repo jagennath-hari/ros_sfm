@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sfm_bringup</name><version>0.1.0</version>
+  <description>Dataset profiles and composable semantic mapping bringup.</description>
+  <maintainer email="jh7454@nyu.edu">Jagennath Hari</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>sfm_adapters</exec_depend>
+  <exec_depend>rko_lio</exec_depend><exec_depend>graph_based_slam</exec_depend>
+  <exec_depend>sfm</exec_depend><exec_depend>sfm_frames</exec_depend>
+  <exec_depend>rclcpp_components</exec_depend><exec_depend>composition_interfaces</exec_depend>
+  <exec_depend>rclpy</exec_depend><exec_depend>std_srvs</exec_depend>
+  <exec_depend>rviz2</exec_depend><exec_depend>sensor_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
+  <exec_depend>launch_ros</exec_depend><exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>rosbag2_transport</exec_depend>
+  <exec_depend>rosbag2_storage_default_plugins</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1.7
+# Named contexts are supplied by docker-bake.hcl; no intermediate image tags needed.
+FROM sfm_base_runtime AS runtime
+ENV ROS_DISTRO=jazzy ROS_VERSION=2 ROS_PYTHON_VERSION=3
+ARG ROS_APT_SOURCE_VERSION=1.3.0
+COPY docker/install-ros2.sh /tmp/install-ros2.sh
+RUN bash /tmp/install-ros2.sh runtime && rm /tmp/install-ros2.sh
+COPY docker/cyclonedds.xml /etc/ros/cyclonedds.xml
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CYCLONEDDS_URI=file:///etc/ros/cyclonedds.xml
+
+FROM sfm_base_devel AS devel
+ENV ROS_DISTRO=jazzy ROS_VERSION=2 ROS_PYTHON_VERSION=3
+ARG ROS_APT_SOURCE_VERSION=1.3.0
+COPY docker/install-ros2.sh /tmp/install-ros2.sh
+RUN bash /tmp/install-ros2.sh devel && rm /tmp/install-ros2.sh
+COPY --chmod=755 docker/build-workspace.sh /usr/local/bin/sfm-build
+COPY docker/cyclonedds.xml /etc/ros/cyclonedds.xml
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CYCLONEDDS_URI=file:///etc/ros/cyclonedds.xml

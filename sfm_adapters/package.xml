@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sfm_adapters</name><version>0.1.0</version>
+  <description>Composable adapters from calibrated camera and LiDAR streams to registered RGB-D.</description>
+  <maintainer email="jh7454@nyu.edu">Jagennath Hari</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend><depend>rclcpp_components</depend>
+  <depend>sensor_msgs</depend><depend>nav_msgs</depend><depend>message_filters</depend>
+  <depend>cv_bridge</depend><depend>tf2_ros</depend><depend>tf2_eigen</depend>
+  <depend>libopencv-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

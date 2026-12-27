@@ -1,0 +1,462 @@
+{
+  "schema_version": 1,
+  "generator": "ros_sfm.matplotlib_report",
+  "run": {
+    "processed_frames": 3532,
+    "rejected_frames": 0,
+    "map_points": 491975,
+    "labeled_points": 0,
+    "feature_mapped_points": 185842,
+    "voxel_capacity_reached": false,
+    "intra_process_enabled": true,
+    "segmentation_enabled": true,
+    "gpu_semantics_enabled": true,
+    "gpu_depth_enabled": true,
+    "cuda_geometry_enabled": true,
+    "feature_rows": 4102,
+    "scene_regions": 964,
+    "scene_relations": 1206,
+    "scene_objects": 933,
+    "object_relations": 1122,
+    "object_groups_merged": 32,
+    "object_groups_split": 4,
+    "pending_object_links": 193,
+    "object_candidate_capacity_drops": 0,
+    "objects_merged_after_correction": 268,
+    "objects_split_after_correction": 247,
+    "candidate_voxels": 6955,
+    "predicted_surfaces_promoted": 129474,
+    "candidates_expired": 3053541,
+    "candidate_capacity_drops": 0,
+    "surfaces_removed_by_contradiction": 2299,
+    "regions_merged": 0,
+    "feature_entries_removed": 150,
+    "depth_boundary_rejections": 143868227,
+    "depth_temporal_rejections": 86626661,
+    "depth_lidar_anchor_rejections": 653000114,
+    "map_revision": 3535,
+    "pose_revision": 16,
+    "pose_correction_enabled": true,
+    "cached_observations": 3532,
+    "observation_cache_bytes": 5868287685,
+    "reconstruction_rebuilds": 2,
+    "replayed_observations": 5767,
+    "cancelled_reconstructions": 14,
+    "reconstruction_seconds": 199.488,
+    "reconstruction_read_seconds": 81.4916,
+    "reconstruction_geometry_seconds": 54.5339,
+    "reconstruction_fusion_seconds": 132.975,
+    "reconstruction_read_wait_seconds": 6.83829,
+    "reconstruction_prefetch_peak_bytes": 18353960,
+    "reconstruction_prefetch_peak_frames": 2,
+    "regions_merged_after_correction": 507,
+    "regions_split_after_correction": 496,
+    "embedding_dim": 768
+  },
+  "pipeline": {
+    "dataset": "rtk-slam-construction1",
+    "lidar_slam_revision": "3175cbddcad86cf5fd68dc8d6c7b5415620eaf53",
+    "playback_rate": 1.0,
+    "trial": "trial2",
+    "sequence": "construction_seq1",
+    "rmw_implementation": "rmw_cyclonedds_cpp",
+    "dataset_revision": "87619d2da3f345109b9a2b0d3a192a8596b4d2d3",
+    "calibration_revision": "f2921a58caf5a87c1f4f73b48c6f2a5e35f92924",
+    "mode": "concurrent_live",
+    "semantic_pose_source": "/rko_lio/odometry",
+    "optimized_pose_source": "/modified_path",
+    "semantic_history_rebuilt_after_loop_closure": true,
+    "map_revision": 3535,
+    "pose_revision": 16,
+    "segmentation_model_supplied": true,
+    "semantics": "sam3-siglip2",
+    "semantic_bundle": "/models/cache/configurations/2ecf8675ac9f38db8e3cc58c",
+    "depth_source": "depthpro2",
+    "depth_bundle": "/models/cache/depth-configurations/f42ee897e5a7be2e3e82a874",
+    "visualization_requested": true,
+    "interrupted": false,
+    "completed": true
+  },
+  "source_map_directory": "/output/run-trial2-20261207T082617Z-3110004/semantic_map/revisions/revision-00000000000000003535",
+  "loop_edges": 4,
+  "accuracy": {
+    "available": true,
+    "absolute_georeferenced_accuracy_available": false,
+    "dense_map_accuracy_available": false,
+    "reason": null,
+    "reference": "independently surveyed base-center positions",
+    "sequence": "construction_seq1",
+    "coordinate_system": "ETRS89 / UTM zone 32N",
+    "ground_truth_points": 16,
+    "matching": "nearest estimated pose; no extrapolation",
+    "max_time_difference_s": 0.25,
+    "alignment": "one SE(3) rigid transform per trajectory on the same common checkpoints; fixed scale 1.0",
+    "source_url": "https://github.com/Willyzw/rtk-slam-eval/blob/f2921a58caf5a87c1f4f73b48c6f2a5e35f92924/ground_truth/construction_seq1.csv",
+    "source_revision": "f2921a58caf5a87c1f4f73b48c6f2a5e35f92924",
+    "reference_license": "CC BY 4.0",
+    "reference_attribution": "RTK-SLAM Dataset: Wei Zhang, Vincent Ress, David Skuddis, Uwe Soergel and Norbert Haala, University of Stuttgart",
+    "reference_sha256": "5a2d84efc9b5588044564b38cc178486ab4eea4e7448db8e410ac9dc4dbe37e7",
+    "calibration_sha256": "5122c12b6fff44cf6ebea2e41f9ad80e1d24b342dce3e6966e69f8ebf63bb9c7",
+    "matched_points_by_method": {
+      "final_mapping": 16,
+      "online_lio": 16
+    },
+    "unmatched_checkpoint_ids_by_method": {
+      "final_mapping": [],
+      "online_lio": []
+    },
+    "common_checkpoint_ids": [
+      "GPS0004",
+      "GPS0003",
+      "GPS0001",
+      "CP0001",
+      "CP0002",
+      "MS0001",
+      "MS0002",
+      "MS0003",
+      "MS0004",
+      "MS0005",
+      "MS0006",
+      "MS0007",
+      "MS0008",
+      "MS0009",
+      "MS0010",
+      "MS0011"
+    ],
+    "methods": {
+      "final_mapping": {
+        "checkpoint_count": 16,
+        "rmse_3d_m": 0.2146280001516865,
+        "median_3d_m": 0.09211126937234226,
+        "p95_3d_m": 0.3920522392622697,
+        "max_3d_m": 0.6785176989135898,
+        "horizontal_rmse_m": 0.09635250890981807,
+        "vertical_rmse_m": 0.19178470344606677,
+        "scale": 1.0,
+        "max_association_time_offset_s": 0.055495500564575195,
+        "rotation": [
+          [
+            0.9700242682273297,
+            0.24296843316661806,
+            -0.004388568626843888
+          ],
+          [
+            -0.24296345500671757,
+            0.9700340526066021,
+            0.0016420459217088587
+          ],
+          [
+            0.0046560263350248175,
+            -0.0005265625974892606,
+            0.9999890220150411
+          ]
+        ],
+        "translation_to_utm_m": [
+          523957.7265021,
+          5412310.652788646,
+          294.49611896903747
+        ]
+      },
+      "online_lio": {
+        "checkpoint_count": 16,
+        "rmse_3d_m": 0.2107599918012639,
+        "median_3d_m": 0.0960407537144147,
+        "p95_3d_m": 0.3915494080749275,
+        "max_3d_m": 0.6685138879966561,
+        "horizontal_rmse_m": 0.08228209630269918,
+        "vertical_rmse_m": 0.19403461230435706,
+        "scale": 1.0,
+        "max_association_time_offset_s": 0.053011178970336914,
+        "rotation": [
+          [
+            0.9700126033980985,
+            0.24301767877328695,
+            -0.004237576251340224
+          ],
+          [
+            -0.24301151778649374,
+            0.9700215015921344,
+            0.0019205915872148108
+          ],
+          [
+            0.004577277787832658,
+            -0.0008332182090045408,
+            0.9999891770791668
+          ]
+        ],
+        "translation_to_utm_m": [
+          523957.7235065646,
+          5412310.6497039925,
+          294.49713429558324
+        ]
+      }
+    },
+    "plot_origin_utm_m": [
+      523934.656,
+      5412318.632,
+      294.748
+    ]
+  },
+  "notes": [
+    "Checkpoint errors measure platform position, not dense surface reconstruction accuracy.",
+    "Region counts, feature coverage and stored agreement are diagnostics, not semantic accuracy.",
+    "Replay read time overlaps processing; stage durations must not be added."
+  ],
+  "sensor_agreement": {
+    "schema_version": 1,
+    "available": true,
+    "independent_ground_truth": false,
+    "held_out": false,
+    "reference_used_in_fusion": true,
+    "reason": null,
+    "sampling": {
+      "max_frames": 128,
+      "points_per_frame": 4096,
+      "max_map_points": 200000,
+      "thresholds_m": [
+        0.05,
+        0.1,
+        0.2
+      ],
+      "seed": 0,
+      "random_generator": "PCG64"
+    },
+    "depth": {
+      "available": true,
+      "samples": 423541,
+      "rmse_m": 3.2106198229036624,
+      "mae_m": 1.8952239231263601,
+      "median_absolute_m": 1.0305118560791016,
+      "p95_absolute_m": 6.711585998535156,
+      "bias_m": 0.17185965989386673,
+      "abs_rel": 0.39597538572527846,
+      "delta1": 0.5512713054934469,
+      "invalid_predictions": 7485,
+      "measured_samples_with_prediction_field": 431026,
+      "valid_prediction_fraction": 0.9826344582461383,
+      "aggregation": "pooled valid sampled measured pixels; invalid predictions counted separately"
+    },
+    "surface": {
+      "available": true,
+      "map_pcd_sha256": "f27390af47c798bca5994938f322b878b530939f031dc8fc49737c8ae6ae9b48",
+      "map_points_total": 491975,
+      "map_points_sampled": 200000,
+      "finite_map_points_sampled": 200000,
+      "map_points_in_evaluation_frusta": 199904,
+      "reference_points": 431026,
+      "scope": "union of sampled camera frusta within the saved depth interval; no occlusion filtering",
+      "distance": "Euclidean nearest point; unsquared metres",
+      "threshold_rule": "nearest-point distance <= threshold",
+      "chamfer_definition": "(mean(map-to-reference) + mean(reference-to-map)) / 2",
+      "reference_downsampling": "bounded uniform pixel samples per selected frame; duplicate visits retained",
+      "map_downsampling": "uniform point sample before frustum cropping",
+      "groups": {
+        "all": {
+          "map_to_reference": {
+            "samples": 199904,
+            "mean_m": 0.1364536900692621,
+            "rmse_m": 0.2643350205167951,
+            "median_m": 0.08608576582989264,
+            "p95_m": 0.40052745969570785,
+            "max_m": 12.66152599530259
+          },
+          "reference_to_map": {
+            "samples": 431026,
+            "mean_m": 0.09388616651307838,
+            "rmse_m": 0.13198346877318243,
+            "median_m": 0.07708961580192233,
+            "p95_m": 0.2098195923512113,
+            "max_m": 15.202367212849373
+          },
+          "chamfer_mean_m": 0.11516992829117025,
+          "thresholds": [
+            {
+              "threshold_m": 0.05,
+              "precision": 0.2648971506323035,
+              "recall": 0.24274637724870426,
+              "f1": 0.2533384949391836
+            },
+            {
+              "threshold_m": 0.1,
+              "precision": 0.5737053785817192,
+              "recall": 0.6807338768426963,
+              "f1": 0.6226538030258126
+            },
+            {
+              "threshold_m": 0.2,
+              "precision": 0.838252361133344,
+              "recall": 0.9436344907267775,
+              "f1": 0.8878272366989505
+            }
+          ]
+        },
+        "predicted_only": {
+          "map_to_reference": {
+            "samples": 40345,
+            "mean_m": 0.18484475259483502,
+            "rmse_m": 0.2541838865977919,
+            "median_m": 0.129685586160015,
+            "p95_m": 0.49054699089818443,
+            "max_m": 5.856028137148494
+          },
+          "reference_to_map": {
+            "samples": 431026,
+            "mean_m": 0.9818038631260979,
+            "rmse_m": 2.0256905824980374,
+            "median_m": 0.33142605619406174,
+            "p95_m": 4.147176875496293,
+            "max_m": 34.19925948749423
+          },
+          "chamfer_mean_m": 0.5833243078604664,
+          "thresholds": [
+            {
+              "threshold_m": 0.05,
+              "precision": 0.060726236212665756,
+              "recall": 0.008166560717914929,
+              "f1": 0.01439699118910483
+            },
+            {
+              "threshold_m": 0.1,
+              "precision": 0.3348370306109803,
+              "recall": 0.09171372492610655,
+              "f1": 0.1439882636328362
+            },
+            {
+              "threshold_m": 0.2,
+              "precision": 0.7119841368199281,
+              "recall": 0.3544751360706779,
+              "f1": 0.4733057889690206
+            }
+          ]
+        },
+        "measured_only": {
+          "map_to_reference": {
+            "samples": 149311,
+            "mean_m": 0.1276831086916839,
+            "rmse_m": 0.2743445893788029,
+            "median_m": 0.07740235282821925,
+            "p95_m": 0.3682829875970177,
+            "max_m": 12.66152599530259
+          },
+          "reference_to_map": {
+            "samples": 431026,
+            "mean_m": 0.10317339067296738,
+            "rmse_m": 0.14033251463164786,
+            "median_m": 0.08578096313074221,
+            "p95_m": 0.22772566798823848,
+            "max_m": 15.202367212849373
+          },
+          "chamfer_mean_m": 0.11542824968232564,
+          "thresholds": [
+            {
+              "threshold_m": 0.05,
+              "precision": 0.3033132187179779,
+              "recall": 0.2069248722814865,
+              "f1": 0.24601475331472283
+            },
+            {
+              "threshold_m": 0.1,
+              "precision": 0.6236245152734896,
+              "recall": 0.6029914668720681,
+              "f1": 0.6131344556335981
+            },
+            {
+              "threshold_m": 0.2,
+              "precision": 0.8655289965240337,
+              "recall": 0.9268257599309554,
+              "f1": 0.8951292338267746
+            }
+          ]
+        },
+        "mixed": {
+          "map_to_reference": {
+            "samples": 10248,
+            "mean_m": 0.07372992528328912,
+            "rmse_m": 0.10970611914552623,
+            "median_m": 0.04896484721542073,
+            "p95_m": 0.21983793142879812,
+            "max_m": 1.427753491399474
+          },
+          "reference_to_map": {
+            "samples": 431026,
+            "mean_m": 1.9050293742337605,
+            "rmse_m": 3.2874424105354456,
+            "median_m": 0.7075339646237492,
+            "p95_m": 7.065984219007108,
+            "max_m": 35.92883622636177
+          },
+          "chamfer_mean_m": 0.9893796497585248,
+          "thresholds": [
+            {
+              "threshold_m": 0.05,
+              "precision": 0.5089773614363778,
+              "recall": 0.03219063351166751,
+              "f1": 0.06055163594553274
+            },
+            {
+              "threshold_m": 0.1,
+              "precision": 0.7867876658860266,
+              "recall": 0.10921150928250269,
+              "f1": 0.19179988298562545
+            },
+            {
+              "threshold_m": 0.2,
+              "precision": 0.9379391100702577,
+              "recall": 0.24516154477920127,
+              "f1": 0.388718576379983
+            }
+          ]
+        }
+      }
+    },
+    "numerical_versions": {
+      "numpy": "1.26.4",
+      "scipy": "1.17.1"
+    },
+    "notes": [
+      "Sensor agreement, not independent reconstruction accuracy.",
+      "The reference contains only projected measured pixels from sampled processed frames.",
+      "Map precision/recall depend on sparse reference coverage, viewpoint and voxel resolution.",
+      "No ICP, scale fitting or extra rigid alignment is applied.",
+      "Predictions are evaluated before mapping filters, after model metric conversion/range validity checks."
+    ],
+    "cache_index_sha256": "c59abd98facf37e258677cb206a55abba35f48684e8e79dfd23446ce716e68fe",
+    "cache_frames": 3532,
+    "selected_frames": 128,
+    "coordinate_frame": "map",
+    "pose_revision": 16,
+    "pose_match_tolerance_s": 1e-06,
+    "reference": "projected LiDAR",
+    "depth_interval_m": [
+      0.1,
+      30.0
+    ],
+    "depth_interval_source": "saved depth_model.yaml",
+    "measured_pixels_available": 453862,
+    "camera_frame": "camera_optical",
+    "measured_pixels_sampled": 431026,
+    "frames_without_prediction": 0,
+    "evaluation_seconds": 3.238849258981645
+  },
+  "matplotlib_version": "3.11.2",
+  "progress_events_received": 3532,
+  "artifacts": [
+    "trajectory.png",
+    "trajectory.pdf",
+    "checkpoint_errors.png",
+    "checkpoint_errors.pdf",
+    "run_summary.png",
+    "run_summary.pdf",
+    "processing_progress.png",
+    "processing_progress.pdf",
+    "depth_agreement.png",
+    "depth_agreement.pdf",
+    "surface_agreement.png",
+    "surface_agreement.pdf",
+    "depth_agreement.csv",
+    "surface_agreement.csv",
+    "checkpoint_errors.csv",
+    "ground_truth.csv",
+    "reference_calibration.yaml"
+  ]
+}

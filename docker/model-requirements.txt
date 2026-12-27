@@ -1,0 +1,19 @@
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.32.0
+huggingface-hub==2.6.0
+-r runtime-requirements.txt
+# SAM's tokenizer imports these directly; no OpenCLIP installation is needed.
+ftfy==6.3.1
+regex==2026.12.2
+einops==0.8.2
+iopath==0.1.10
+psutil==7.2.2
+pycocotools==2.0.11
+timm==1.0.31
+transformers==5.26.0
+
+# Depth Pro 2 source imports its image/video helpers even for calibrated streams.
+av==19.0.2
+pillow-heif==1.9.0
+pillow==13.0.0

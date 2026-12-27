@@ -1,0 +1,9 @@
+# No semantic class vocabulary is required.
+batch_size: 8
+points_per_side: 8
+max_regions: 32
+quality_threshold: 0.8
+stability_threshold: 0.9
+nms_threshold: 0.75
+min_mask_area: 64
+max_mask_fraction: 0.98

@@ -1,0 +1,5 @@
+# Jazzy cv_bridge requires NumPy 1.x; SciPy 1.18 requires NumPy 2.x.
+# Shared by GPU model tooling and CPU/GPU report generation.
+numpy==1.26.4
+scipy==1.17.1
+matplotlib==3.11.2

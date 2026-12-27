@@ -1,0 +1,181 @@
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+- Class: rviz_common/Views
+  Name: Views
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: true
+    Value: true
+    Cell Size: 1
+    Plane Cell Count: 20
+    Color: 100; 100; 110
+    Alpha: 0.12
+  - Class: rviz_default_plugins/PointCloud2
+    Name: Map
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /sfm/cloud
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Position Transformer: XYZ
+    Color Transformer: RGB8
+    Style: Points
+    Size (Pixels): 2
+    Size (m): 0.05
+    Decay Time: 0
+    Alpha: 1
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Scene graph
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /sfm/scene_graph_markers
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Namespaces:
+      regions: true
+      near: true
+  - Class: rviz_default_plugins/Path
+    Name: Camera trajectory
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /sfm/trajectory
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Color: 255; 180; 30
+    Alpha: 1
+    Line Style: Billboards
+    Line Width: 0.035
+    Buffer Length: 1
+    Pose Style: None
+  - Class: rviz_default_plugins/TF
+    Name: TF
+    Enabled: true
+    Value: true
+    Show Names: true
+    Show Axes: true
+    Show Arrows: false
+    Frame Timeout: 15
+    Marker Scale: 0.5
+    Frames:
+      All Enabled: true
+  - Class: rviz_default_plugins/Image
+    Name: RGB image
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /rgb/image
+      Depth: 2
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Transport Hint: raw
+  - Class: rviz_default_plugins/Image
+    Name: Dense depth
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /depth/gpu
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Transport Hint: raw
+    Normalize Range: false
+    Min Value: 0
+    Max Value: 30
+  - Class: rviz_default_plugins/Image
+    Name: Semantic overlay
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /sfm/overlay
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Transport Hint: raw
+  - Class: rviz_default_plugins/Image
+    Name: LiDAR alignment
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /sfm/input/alignment
+      Depth: 1
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Transport Hint: raw
+  - Class: rviz_default_plugins/Image
+    Name: Sparse depth
+    Enabled: false
+    Value: false
+    Topic:
+      Value: /depth/image
+      Depth: 2
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Transport Hint: raw
+    Normalize Range: false
+    Min Value: 0
+    Max Value: 30
+  Enabled: true
+  Global Options:
+    Background Color: 25; 25; 30
+    Fixed Frame: odom
+    Frame Rate: 20
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/Interact
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Select
+  - Class: rviz_default_plugins/FocusCamera
+  - Class: rviz_default_plugins/Measure
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Follow platform
+      Distance: 18
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Near Clip Distance: 0.01
+      Pitch: 0.6
+      Yaw: 0.8
+      Target Frame: <Fixed Frame>
+    Saved:
+    - Class: rviz_default_plugins/Orbit
+      Name: Map overview
+      Distance: 80
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Near Clip Distance: 0.01
+      Pitch: 0.9
+      Yaw: 0.8
+      Target Frame: <Fixed Frame>
+Window Geometry:
+  Width: 1440
+  Height: 900
+  Hide Left Dock: false
+  Hide Right Dock: false
